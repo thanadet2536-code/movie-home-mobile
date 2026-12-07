@@ -1,0 +1,33 @@
+<!doctype html><html lang="th"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HomeStream</title><style>
+body{font-family:system-ui;background:#0f1115;color:#eee;margin:0;padding:14px}
+input{width:100%;padding:12px;border-radius:12px;border:0;font-size:16px;box-sizing:border-box}
+.chip{padding:8px 16px;border-radius:999px;border:1px solid #444;background:#1b1f27;color:#eee;margin:10px 6px 10px 0}
+.chip.on{background:#0b4f8c}.item{padding:12px;border-bottom:1px solid #262b35;cursor:pointer}
+.item small{color:#9aa3b2}video,audio{width:100%;margin:12px 0;background:#000}
+video::cue{font-size:1.1em;background:rgba(0,0,0,.7)}
+</style><h2>HomeStream</h2>
+<input id="q" placeholder="ค้นหาหนัง / เพลง...">
+<div><button class="chip on" data-k="all">ทั้งหมด</button><button class="chip" data-k="video">วิดีโอ</button><button class="chip" data-k="audio">เพลง</button></div>
+<div id="player"></div><div id="list"></div>
+<script>
+let items=[],kind='all';
+async function load(){items=await(await fetch('/api/list')).json();render()}
+function render(){const q=document.getElementById('q').value.toLowerCase();
+ document.getElementById('list').innerHTML=items.filter(i=>(kind=='all'||i.kind==kind)&&i.name.toLowerCase().includes(q))
+ .map(i=>`<div class="item" onclick="play(${items.indexOf(i)})">${i.kind=='video'?'🎬':'🎵'} ${i.name}${i.subs.length?' 💬':''}<br><small>${i.folder} • ${(i.size/1048576).toFixed(1)} MB</small></div>`).join('')||'ไม่พบไฟล์'}
+function play(idx){const i=items[idx],src='/stream?path='+encodeURIComponent(i.path);
+ const tracks=i.subs.map((s,n)=>`<track kind="subtitles" label="${s.label}" srclang="th" src="/subtitle?path=${encodeURIComponent(s.path)}" ${n==0?'default':''}>`).join('');
+ const tag=i.kind=='video'?'video':'audio';
+ document.getElementById('player').innerHTML=`<${tag} id="v" controls autoplay crossorigin="anonymous" src="${src}">${tracks}</${tag}><div>${i.name}</div>`;
+ const v=document.getElementById('v'),key='pos:'+i.path;
+ v.onloadedmetadata=()=>{const t=+localStorage.getItem(key)||0;if(t>10&&t<v.duration-10)v.currentTime=t;
+   if(v.textTracks[0])v.textTracks[0].mode='showing'};
+ v.ontimeupdate=()=>localStorage.setItem(key,v.currentTime);
+ v.onended=()=>{if(idx+1<items.length)play(idx+1)};window.scrollTo(0,0)}
+document.getElementById('q').oninput=render;
+document.querySelectorAll('.chip').forEach(b=>b.onclick=()=>{kind=b.dataset.k;
+ document.querySelectorAll('.chip').forEach(x=>x.classList.toggle('on',x==b));render()});
+load();
+</script></html>
