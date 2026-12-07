@@ -1,17 +1,20 @@
 package io.homestream.app.ui
 
+import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -23,6 +26,7 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.recyclerview.widget.ConcatAdapter
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.common.util.concurrent.ListenableFuture
@@ -56,11 +60,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var continueAdapter: ContinueWatchingAdapter
     private lateinit var mediaAdapter: MediaAdapter
 
+    private var isTv: Boolean = false
     private var allItems: List<MediaItem> = emptyList()
     private var currentTab: TabFilter = TabFilter.VIDEO
     private var searchQuery: String = ""
     private var isLoading: Boolean = false
     private var lastLoadError: String? = null
+    private var pendingTvFocusOnContent: Boolean = false
 
     private var availableRelease: ReleaseInfo? = null
     private var pendingInstallApk: File? = null
@@ -74,7 +80,7 @@ class MainActivity : AppCompatActivity() {
         val apk = pendingInstallApk
         if (apk != null && apk.exists() && packageManager.canRequestPackageInstalls()) {
             pendingInstallApk = null
-            startActivity(UpdateInstaller.buildInstallIntent(this, apk))
+            launchApkInstaller(apk)
         }
     }
 
@@ -83,15 +89,19 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        isTv = TvMode.isTv(this)
         prefs = PreferencesStore(this)
         UpdateWorkScheduler.schedulePeriodicCheck(this)
 
         setupRecyclerView()
         setupTopBar()
+        setupTvRail()
         setupSearchBar()
         setupBottomTabs()
         setupMiniPlayer()
         setupSwipeRefresh()
+        setupTvBackHandler()
+        applyPlatformModeUi()
 
         restoreCachedUpdate()
         refreshServerHeader()
@@ -102,6 +112,7 @@ class MainActivity : AppCompatActivity() {
             renderState()
             showConnectPcDialog(cancelable = true)
         } else {
+            pendingTvFocusOnContent = isTv
             loadLibrary(isSwipe = false)
         }
     }
@@ -121,24 +132,46 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
     }
 
+    private fun applyPlatformModeUi() {
+        if (!isTv) return
+        binding.tvNavRail.visibility = View.VISIBLE
+        binding.layoutTopBar.visibility = View.GONE
+        binding.bottomNav.visibility = View.GONE
+        binding.dividerBottomNav.visibility = View.GONE
+        binding.layoutSearchBar.visibility = View.GONE
+        binding.swipeRefresh.isEnabled = false
+
+        val d = resources.displayMetrics.density
+        binding.mainContentColumn.setPadding(
+            (12f * d).toInt(),
+            (18f * d).toInt(),
+            (28f * d).toInt(),
+            (18f * d).toInt()
+        )
+        updateTvRailSelection()
+    }
+
     private fun setupRecyclerView() {
-        continueAdapter = ContinueWatchingAdapter { item -> openMediaItem(item) }
-        mediaAdapter = MediaAdapter { item -> openMediaItem(item) }
-        binding.recyclerMedia.layoutManager = LinearLayoutManager(this)
+        continueAdapter = ContinueWatchingAdapter(isTv = isTv) { item -> openMediaItem(item) }
+        mediaAdapter = MediaAdapter(isTv = isTv) { item -> openMediaItem(item) }
+
+        if (isTv) {
+            val grid = GridLayoutManager(this, 2)
+            grid.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+                override fun getSpanSize(position: Int): Int {
+                    return if (continueAdapter.itemCount > 0 && position == 0) 2 else 1
+                }
+            }
+            binding.recyclerMedia.layoutManager = grid
+        } else {
+            binding.recyclerMedia.layoutManager = LinearLayoutManager(this)
+        }
         binding.recyclerMedia.adapter = ConcatAdapter(continueAdapter, mediaAdapter)
     }
 
     private fun setupTopBar() {
-        binding.btnRefresh.setOnClickListener {
-            if (prefs.getServerUrl().isNullOrBlank()) {
-                showConnectPcDialog(cancelable = true)
-            } else {
-                loadLibrary(isSwipe = false)
-            }
-        }
-        binding.btnConnectPc.setOnClickListener {
-            showConnectPcDialog(cancelable = true)
-        }
+        binding.btnRefresh.setOnClickListener { handleRefreshAction() }
+        binding.btnConnectPc.setOnClickListener { showConnectPcDialog(cancelable = true) }
         binding.btnUpdateContainer.setOnClickListener { showUpdateDialog() }
         binding.btnUpdate.setOnClickListener { showUpdateDialog() }
         binding.bannerUpdate.setOnClickListener { showUpdateDialog() }
@@ -146,6 +179,88 @@ class MainActivity : AppCompatActivity() {
             availableRelease?.let { prefs.setDismissedUpdateTag(it.tagName) }
             binding.bannerUpdate.visibility = View.GONE
         }
+    }
+
+    private fun setupTvRail() {
+        binding.railVideo.setOnClickListener { selectTab(TabFilter.VIDEO) }
+        binding.railAudio.setOnClickListener { selectTab(TabFilter.AUDIO) }
+        binding.railAll.setOnClickListener { selectTab(TabFilter.ALL) }
+        binding.railSearch.setOnClickListener { toggleTvSearchBar() }
+        binding.railRefresh.setOnClickListener { handleRefreshAction() }
+        binding.railConnectPc.setOnClickListener { showConnectPcDialog(cancelable = true) }
+        binding.railUpdate.setOnClickListener { showUpdateDialog() }
+    }
+
+    private fun toggleTvSearchBar() {
+        if (binding.layoutSearchBar.visibility == View.VISIBLE) {
+            binding.etSearch.setText("")
+            binding.layoutSearchBar.visibility = View.GONE
+            binding.railSearch.requestFocus()
+        } else {
+            binding.layoutSearchBar.visibility = View.VISIBLE
+            binding.etSearch.requestFocus()
+        }
+    }
+
+    private fun handleRefreshAction() {
+        if (prefs.getServerUrl().isNullOrBlank()) {
+            showConnectPcDialog(cancelable = true)
+        } else {
+            if (isTv) pendingTvFocusOnContent = true
+            loadLibrary(isSwipe = false)
+        }
+    }
+
+    private fun selectTab(tab: TabFilter) {
+        currentTab = tab
+        updateTvRailSelection()
+        renderListAndContinue()
+    }
+
+    private fun updateTvRailSelection() {
+        binding.railVideo.isSelected = currentTab == TabFilter.VIDEO
+        binding.railAudio.isSelected = currentTab == TabFilter.AUDIO
+        binding.railAll.isSelected = currentTab == TabFilter.ALL
+    }
+
+    private fun setupTvBackHandler() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (isTv) {
+                    if (binding.layoutSearchBar.visibility == View.VISIBLE) {
+                        binding.etSearch.setText("")
+                        binding.layoutSearchBar.visibility = View.GONE
+                        binding.railSearch.requestFocus()
+                        return
+                    }
+                    val focused = currentFocus
+                    if (focused != null && !isDescendantOf(focused, binding.tvNavRail)) {
+                        focusSelectedRailTab()
+                        return
+                    }
+                }
+                isEnabled = false
+                onBackPressedDispatcher.onBackPressed()
+            }
+        })
+    }
+
+    private fun focusSelectedRailTab() {
+        val target = when (currentTab) {
+            TabFilter.VIDEO -> binding.railVideo
+            TabFilter.AUDIO -> binding.railAudio
+            TabFilter.ALL -> binding.railAll
+        }
+        target.requestFocus()
+    }
+
+    private fun isDescendantOf(view: View, parent: ViewGroup): Boolean {
+        var curr: View? = view
+        while (curr != null) {
+            if (curr === parent) return true
+            curr = curr.parent as? View
+        }
+        return false
     }
 
     private fun setupSearchBar() {
@@ -173,6 +288,7 @@ class MainActivity : AppCompatActivity() {
                 R.id.nav_all -> TabFilter.ALL
                 else -> TabFilter.VIDEO
             }
+            updateTvRailSelection()
             renderListAndContinue()
             true
         }
@@ -277,14 +393,17 @@ class MainActivity : AppCompatActivity() {
         val name = prefs.getServerName()
         if (url.isNullOrBlank()) {
             binding.tvServerStatus.setText(R.string.status_not_connected)
+            binding.tvRailServerStatus.setText(R.string.status_not_connected)
             return
         }
         val hostPort = url.removePrefix("http://").removePrefix("https://")
-        binding.tvServerStatus.text = if (!name.isNullOrBlank()) {
+        val label = if (!name.isNullOrBlank()) {
             getString(R.string.status_connected_fmt, name, hostPort)
         } else {
             getString(R.string.status_connected_simple_fmt, hostPort)
         }
+        binding.tvServerStatus.text = label
+        binding.tvRailServerStatus.text = label
     }
 
     private fun loadLibrary(isSwipe: Boolean) {
@@ -329,6 +448,24 @@ class MainActivity : AppCompatActivity() {
                 binding.progressLoading.visibility = View.GONE
                 binding.swipeRefresh.isRefreshing = false
                 renderListAndContinue()
+                maybeFocusFirstTvContent()
+            }
+        }
+    }
+
+    private fun maybeFocusFirstTvContent() {
+        if (!isTv || !pendingTvFocusOnContent) return
+        pendingTvFocusOnContent = false
+        binding.recyclerMedia.post {
+            if (binding.layoutState.visibility == View.VISIBLE) {
+                binding.btnStateAction.requestFocus()
+                return@post
+            }
+            val firstChild = binding.recyclerMedia.getChildAt(0)
+            if (firstChild != null) {
+                firstChild.requestFocus()
+            } else {
+                focusSelectedRailTab()
             }
         }
     }
@@ -390,7 +527,7 @@ class MainActivity : AppCompatActivity() {
                 binding.tvStateMessage.text =
                     "${getString(R.string.error_connect_prefix)}\n($lastLoadError)"
                 binding.btnStateAction.setText(R.string.btn_retry)
-                binding.btnStateAction.setOnClickListener { loadLibrary(isSwipe = false) }
+                binding.btnStateAction.setOnClickListener { handleRefreshAction() }
             }
             filteredCount == 0 -> {
                 binding.layoutState.visibility = View.VISIBLE
@@ -401,7 +538,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     binding.tvStateMessage.setText(R.string.empty_no_media)
                     binding.btnStateAction.setText(R.string.btn_retry)
-                    binding.btnStateAction.setOnClickListener { loadLibrary(isSwipe = false) }
+                    binding.btnStateAction.setOnClickListener { handleRefreshAction() }
                 }
             }
             else -> {
@@ -463,6 +600,7 @@ class MainActivity : AppCompatActivity() {
                     prefs.setServerFfmpeg(info.ffmpeg)
                     refreshServerHeader()
                     dialog.dismiss()
+                    if (isTv) pendingTvFocusOnContent = true
                     loadLibrary(isSwipe = false)
                 } catch (e: Exception) {
                     tvError.text = getString(
@@ -476,7 +614,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        btnDiscover.setOnClickListener {
+        fun runDiscovery() {
             tvError.visibility = View.GONE
             tvDiscoverStatus.visibility = View.GONE
             layoutDiscoveredList.removeAllViews()
@@ -484,7 +622,8 @@ class MainActivity : AppCompatActivity() {
             btnDiscover.isEnabled = false
 
             lifecycleScope.launch {
-                val found = LanDiscovery.discover()
+                val found = LanDiscovery.discover(context = this@MainActivity)
+                if (!dialog.isShowing) return@launch
                 layoutProgress.visibility = View.GONE
                 btnDiscover.isEnabled = true
 
@@ -500,19 +639,30 @@ class MainActivity : AppCompatActivity() {
                         rowView.findViewById<TextView>(R.id.tvPcName).text = pc.name
                         rowView.findViewById<TextView>(R.id.tvPcAddress).text =
                             "${pc.ip}:${pc.port}"
+                        if (isTv) {
+                            TvMode.applyFocusScale(rowView, focusedScale = 1.02f)
+                        }
                         rowView.setOnClickListener {
                             etIp.setText("${pc.ip}:${pc.port}")
                             testAndSaveConnection(pc.baseUrl)
                         }
                         layoutDiscoveredList.addView(rowView)
                     }
+                    if (isTv && layoutDiscoveredList.childCount > 0) {
+                        layoutDiscoveredList.getChildAt(0).requestFocus()
+                    }
                 }
             }
         }
 
+        btnDiscover.setOnClickListener { runDiscovery() }
+
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 testAndSaveConnection(etIp.text.toString())
+            }
+            if (isTv || currentSaved.isNullOrBlank()) {
+                runDiscovery()
             }
         }
         dialog.show()
@@ -554,13 +704,27 @@ class MainActivity : AppCompatActivity() {
         availableRelease = release
         if (release == null) {
             binding.viewUpdateBadge.visibility = View.GONE
+            binding.viewRailUpdateBadge.visibility = View.GONE
             binding.bannerUpdate.visibility = View.GONE
             return
         }
         binding.viewUpdateBadge.visibility = View.VISIBLE
+        binding.viewRailUpdateBadge.visibility = View.VISIBLE
         if (prefs.getDismissedUpdateTag() != release.tagName) {
             binding.tvUpdateBanner.text = getString(R.string.update_banner_fmt, release.versionName)
             binding.bannerUpdate.visibility = View.VISIBLE
+        }
+    }
+
+    private fun launchApkInstaller(apkFile: File) {
+        try {
+            startActivity(UpdateInstaller.buildInstallIntent(this, apkFile))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(
+                this,
+                R.string.update_tv_install_perm_guide,
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -605,6 +769,9 @@ class MainActivity : AppCompatActivity() {
                 positiveBtn.visibility = View.VISIBLE
                 positiveBtn.isEnabled = true
                 positiveBtn.setText(R.string.btn_update_now)
+                if (isTv) {
+                    positiveBtn.requestFocus()
+                }
             }
         }
 
@@ -635,18 +802,29 @@ class MainActivity : AppCompatActivity() {
                 when (result) {
                     is DownloadAndVerifyResult.ReadyToInstall -> {
                         dialog.dismiss()
-                        startActivity(UpdateInstaller.buildInstallIntent(this@MainActivity, result.apkFile))
+                        launchApkInstaller(result.apkFile)
                     }
                     is DownloadAndVerifyResult.NeedsInstallPermission -> {
                         pendingInstallApk = result.apkFile
                         progressBar.visibility = View.GONE
-                        tvProgress.setText(R.string.update_need_install_perm)
+                        tvProgress.setText(
+                            if (isTv) R.string.update_tv_install_perm_guide
+                            else R.string.update_need_install_perm
+                        )
                         positiveBtn.isEnabled = true
                         positiveBtn.setText(R.string.btn_open_settings)
                         positiveBtn.setOnClickListener {
-                            installPermissionLauncher.launch(
-                                UpdateInstaller.buildUnknownSourcesSettingsIntent(this@MainActivity)
-                            )
+                            try {
+                                installPermissionLauncher.launch(
+                                    UpdateInstaller.buildUnknownSourcesSettingsIntent(this@MainActivity)
+                                )
+                            } catch (_: ActivityNotFoundException) {
+                                tvProgress.setText(R.string.update_tv_install_perm_guide)
+                                try {
+                                    startActivity(android.content.Intent(android.provider.Settings.ACTION_SETTINGS))
+                                } catch (_: ActivityNotFoundException) {
+                                }
+                            }
                         }
                     }
                     is DownloadAndVerifyResult.Failed -> {

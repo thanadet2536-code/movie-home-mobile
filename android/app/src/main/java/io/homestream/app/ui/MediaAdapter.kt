@@ -1,5 +1,6 @@
 package io.homestream.app.ui
 
+import android.util.TypedValue
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -19,6 +20,7 @@ data class MediaRow(
 )
 
 class MediaAdapter(
+    private val isTv: Boolean = false,
     private val onClick: (MediaItem) -> Unit
 ) : ListAdapter<MediaRow, MediaAdapter.ViewHolder>(DiffCallback) {
 
@@ -28,7 +30,7 @@ class MediaAdapter(
             parent,
             false
         )
-        return ViewHolder(binding, onClick)
+        return ViewHolder(binding, isTv, onClick)
     }
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
@@ -37,6 +39,7 @@ class MediaAdapter(
 
     class ViewHolder(
         private val binding: ItemMediaBinding,
+        isTv: Boolean,
         private val onClick: (MediaItem) -> Unit
     ) : RecyclerView.ViewHolder(binding.root) {
 
@@ -45,6 +48,13 @@ class MediaAdapter(
         init {
             binding.root.setOnClickListener {
                 currentItem?.let(onClick)
+            }
+            if (isTv) {
+                val density = binding.root.resources.displayMetrics.density
+                binding.root.minimumHeight = (88f * density).toInt()
+                binding.tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+                binding.tvSubtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                TvMode.applyFocusScale(binding.root)
             }
         }
 

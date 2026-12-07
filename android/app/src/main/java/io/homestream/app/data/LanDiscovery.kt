@@ -1,5 +1,7 @@
 package io.homestream.app.data
 
+import android.content.Context
+import android.net.wifi.WifiManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -14,10 +16,14 @@ object LanDiscovery {
     const val DISCOVERY_PORT = 8766
     const val DISCOVERY_PAYLOAD = "HOMESTREAM_DISCOVER"
 
-    suspend fun discover(timeoutMs: Int = 1600): List<DiscoveredServer> = withContext(Dispatchers.IO) {
+    suspend fun discover(
+        context: Context? = null,
+        timeoutMs: Int = 1800
+    ): List<DiscoveredServer> = withContext(Dispatchers.IO) {
         val found = linkedMapOf<String, DiscoveredServer>()
         val requestBytes = DISCOVERY_PAYLOAD.toByteArray(Charsets.UTF_8)
 
+        val multicastLock = acquireMulticastLock(context)
         val socket = DatagramSocket().apply {
             broadcast = true
             soTimeout = 450
@@ -25,17 +31,13 @@ object LanDiscovery {
 
         try {
             val targets = collectBroadcastAddresses()
-            for (target in targets) {
-                try {
-                    val packet = DatagramPacket(requestBytes, requestBytes.size, target, DISCOVERY_PORT)
-                    socket.send(packet)
-                } catch (_: Exception) {
-                    // Best effort across interfaces
-                }
-            }
+            sendDiscoveryBurst(socket, requestBytes, targets)
 
             val buf = ByteArray(2048)
-            val deadline = System.currentTimeMillis() + timeoutMs
+            val startedAt = System.currentTimeMillis()
+            val deadline = startedAt + timeoutMs
+            var sentRetry = false
+
             while (System.currentTimeMillis() < deadline) {
                 val packet = DatagramPacket(buf, buf.size)
                 try {
@@ -45,16 +47,59 @@ object LanDiscovery {
                     val parsed = parseDiscoveryResponse(payload, senderIp) ?: continue
                     found["${parsed.ip}:${parsed.port}"] = parsed
                 } catch (_: SocketTimeoutException) {
-                    // Keep listening until overall deadline
+                    if (!sentRetry && found.isEmpty() && System.currentTimeMillis() - startedAt >= 420L) {
+                        sentRetry = true
+                        sendDiscoveryBurst(socket, requestBytes, targets)
+                    }
                 } catch (_: Exception) {
                     break
                 }
             }
         } finally {
             socket.close()
+            releaseMulticastLock(multicastLock)
         }
 
         found.values.sortedBy { it.name.lowercase() }
+    }
+
+    private fun sendDiscoveryBurst(
+        socket: DatagramSocket,
+        requestBytes: ByteArray,
+        targets: List<InetAddress>
+    ) {
+        for (target in targets) {
+            try {
+                val packet = DatagramPacket(requestBytes, requestBytes.size, target, DISCOVERY_PORT)
+                socket.send(packet)
+            } catch (_: Exception) {
+                // Best effort across interfaces
+            }
+        }
+    }
+
+    private fun acquireMulticastLock(context: Context?): WifiManager.MulticastLock? {
+        if (context == null) return null
+        return try {
+            val wifiManager = context.applicationContext
+                .getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return null
+            wifiManager.createMulticastLock("homestream_lan_discover").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun releaseMulticastLock(lock: WifiManager.MulticastLock?) {
+        if (lock == null) return
+        try {
+            if (lock.isHeld) {
+                lock.release()
+            }
+        } catch (_: Exception) {
+        }
     }
 
     fun parseDiscoveryResponse(jsonString: String, senderIp: String): DiscoveredServer? {

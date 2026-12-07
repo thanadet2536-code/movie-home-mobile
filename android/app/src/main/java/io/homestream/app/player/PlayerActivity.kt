@@ -13,8 +13,10 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.GestureDetector
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -44,8 +46,8 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
-import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -55,8 +57,10 @@ import io.homestream.app.data.MediaItem as AppMediaItem
 import io.homestream.app.data.MediaKind
 import io.homestream.app.data.MediaLibraryCache
 import io.homestream.app.data.PreferencesStore
+import io.homestream.app.data.PreferencesStore.SubtitleSizePreset
 import io.homestream.app.data.ServerClient
 import io.homestream.app.databinding.ActivityPlayerBinding
+import io.homestream.app.ui.TvMode
 import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -68,6 +72,7 @@ class PlayerActivity : AppCompatActivity() {
     private lateinit var prefs: PreferencesStore
     private lateinit var audioManager: AudioManager
 
+    private var isTv = false
     private var isAudioMode = false
     private var attachExistingAudio = false
 
@@ -77,6 +82,7 @@ class PlayerActivity : AppCompatActivity() {
     private var audioQueue: List<AppMediaItem> = emptyList()
     private var queueIndex: Int = 0
     private var hasRetriedWithTranscode = false
+    private var isUsingTranscode = false
 
     private var videoPlayer: ExoPlayer? = null
     private var trackSelector: DefaultTrackSelector? = null
@@ -102,6 +108,9 @@ class PlayerActivity : AppCompatActivity() {
     private var isLocked = false
     private var currentResizeIndex = 0
     private var currentSpeed = 1.0f
+
+    private val remoteSeekHelper = RemoteSeekHelper()
+    private var centerLongPressTriggered = false
 
     private val resizeModes = listOf(
         AspectRatioFrameLayout.RESIZE_MODE_FIT to R.string.resize_fit,
@@ -131,6 +140,7 @@ class PlayerActivity : AppCompatActivity() {
         binding = ActivityPlayerBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        isTv = TvMode.isTv(this)
         prefs = PreferencesStore(this)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
@@ -141,9 +151,12 @@ class PlayerActivity : AppCompatActivity() {
         setupErrorButtons()
 
         parseLaunchIntent(intent)
-        if (isAudioMode) {
-            setupAudioSessionMode()
-        } else {
+        startPlaybackForCurrentMode()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!isAudioMode && videoPlayer == null && videoQueue.isNotEmpty()) {
             pauseAnyBackgroundAudio()
             setupVideoMode()
         }
@@ -155,8 +168,13 @@ class PlayerActivity : AppCompatActivity() {
         saveCurrentVideoProgress()
         releaseVideoPlayer()
         releaseAudioController()
+        remoteSeekHelper.reset()
 
         parseLaunchIntent(intent)
+        startPlaybackForCurrentMode()
+    }
+
+    private fun startPlaybackForCurrentMode() {
         if (isAudioMode) {
             setupAudioSessionMode()
         } else {
@@ -196,6 +214,13 @@ class PlayerActivity : AppCompatActivity() {
         tvResizeBadge = pv.findViewById(R.id.tvResizeBadge)
         btnTracksSpeed = pv.findViewById(R.id.btnTracksSpeed)
 
+        if (isTv) {
+            btnLock?.visibility = View.GONE
+            btnRotate?.visibility = View.GONE
+            btnBack?.nextFocusRightId = R.id.btnResize
+            btnResize?.nextFocusLeftId = R.id.btnBack
+        }
+
         btnBack?.setOnClickListener { finish() }
         btnLock?.setOnClickListener { setControlsLocked(true) }
         binding.btnUnlockOverlay.setOnClickListener { setControlsLocked(false) }
@@ -206,16 +231,7 @@ class PlayerActivity : AppCompatActivity() {
         btnSkipFwd?.setOnClickListener { seekBy(10_000L) }
 
         btnPlayPause?.setOnClickListener {
-            val p = activePlayer ?: return@setOnClickListener
-            if (p.isPlaying) {
-                p.pause()
-            } else {
-                if (p.playbackState == Player.STATE_ENDED) {
-                    p.seekTo(0L)
-                }
-                p.play()
-            }
-            updatePlayPauseIcon()
+            togglePlayPauseWithHud(showHudPill = false)
         }
 
         btnPrev?.setOnClickListener { playPreviousItem() }
@@ -230,15 +246,22 @@ class PlayerActivity : AppCompatActivity() {
         subtitleView.setStyle(
             CaptionStyleCompat(
                 Color.WHITE,
-                Color.argb(175, 0, 0, 0),
+                Color.argb(185, 0, 0, 0),
                 Color.TRANSPARENT,
                 CaptionStyleCompat.EDGE_TYPE_OUTLINE,
                 Color.BLACK,
                 Typeface.DEFAULT_BOLD
             )
         )
-        subtitleView.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * 1.15f)
         subtitleView.setApplyEmbeddedStyles(false)
+        applySubtitleSize(prefs.getSubtitleSizePreset(isTv))
+    }
+
+    private fun applySubtitleSize(preset: SubtitleSizePreset) {
+        val subtitleView = binding.playerView.subtitleView ?: return
+        subtitleView.setFractionalTextSize(
+            SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * preset.fractionMultiplier
+        )
     }
 
     private fun setupGestures() {
@@ -313,6 +336,163 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (binding.layoutPlayerError.visibility == View.VISIBLE) {
+            return super.dispatchKeyEvent(event)
+        }
+
+        val keyCode = event.keyCode
+        val action = event.action
+
+        // Hardware media keys work in both audio and video modes
+        when (keyCode) {
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    togglePlayPauseWithHud(showHudPill = true)
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    activePlayer?.let { p ->
+                        if (p.playbackState == Player.STATE_ENDED) p.seekTo(0L)
+                        p.play()
+                        updatePlayPauseIcon()
+                        showHud(getString(R.string.hud_play))
+                    }
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    activePlayer?.pause()
+                    updatePlayPauseIcon()
+                    showHud(getString(R.string.hud_pause))
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                if (action == KeyEvent.ACTION_DOWN) performRemoteSeek(+1)
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                if (action == KeyEvent.ACTION_DOWN) performRemoteSeek(-1)
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    playNextItem(autoAdvance = false)
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    playPreviousItem()
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_CAPTIONS -> {
+                if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    showTracksAndSpeedDialog()
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_INFO -> {
+                if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && !isLocked) {
+                    if (binding.playerView.isControllerFullyVisible) {
+                        binding.playerView.hideController()
+                    } else {
+                        binding.playerView.showController()
+                        btnPlayPause?.requestFocus()
+                    }
+                }
+                return true
+            }
+        }
+
+        if (!isAudioMode && !isLocked) {
+            if (!binding.playerView.isControllerFullyVisible) {
+                when (keyCode) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        if (action == KeyEvent.ACTION_DOWN) performRemoteSeek(-1)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (action == KeyEvent.ACTION_DOWN) performRemoteSeek(+1)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                            binding.playerView.showController()
+                            btnPlayPause?.requestFocus()
+                        }
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                        if (action == KeyEvent.ACTION_DOWN) {
+                            if (event.repeatCount == 0) {
+                                centerLongPressTriggered = false
+                            } else if (!centerLongPressTriggered) {
+                                centerLongPressTriggered = true
+                                showTracksAndSpeedDialog()
+                            }
+                        } else if (action == KeyEvent.ACTION_UP) {
+                            if (!centerLongPressTriggered) {
+                                togglePlayPauseWithHud(showHudPill = true)
+                            }
+                            centerLongPressTriggered = false
+                        }
+                        return true
+                    }
+                }
+            } else {
+                when (keyCode) {
+                    KeyEvent.KEYCODE_BACK -> {
+                        if (action == KeyEvent.ACTION_UP) {
+                            binding.playerView.hideController()
+                        }
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT,
+                    KeyEvent.KEYCODE_DPAD_RIGHT,
+                    KeyEvent.KEYCODE_DPAD_UP,
+                    KeyEvent.KEYCODE_DPAD_DOWN,
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER -> {
+                        if (action == KeyEvent.ACTION_DOWN) {
+                            binding.playerView.showController()
+                        }
+                    }
+                }
+            }
+        }
+
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun performRemoteSeek(direction: Int) {
+        if (activePlayer == null) return
+        val delta = if (direction >= 0) 10_000L else -10_000L
+        seekBy(delta)
+        val totalDelta = remoteSeekHelper.accumulate(direction, SystemClock.elapsedRealtime())
+        showHud(RemoteSeekHelper.formatDeltaThai(totalDelta))
+    }
+
+    private fun togglePlayPauseWithHud(showHudPill: Boolean) {
+        val p = activePlayer ?: return
+        if (p.isPlaying) {
+            p.pause()
+            if (showHudPill) showHud(getString(R.string.hud_pause))
+        } else {
+            if (p.playbackState == Player.STATE_ENDED) {
+                p.seekTo(0L)
+            }
+            p.play()
+            if (showHudPill) showHud(getString(R.string.hud_play))
+        }
+        updatePlayPauseIcon()
+    }
+
     private fun adjustBrightness(deltaFraction: Float) {
         val attrs = window.attributes
         if (gestureStartBrightness < 0f) {
@@ -356,7 +536,7 @@ class PlayerActivity : AppCompatActivity() {
         binding.tvGestureHud.text = text
         binding.tvGestureHud.visibility = View.VISIBLE
         if (autoHide) {
-            handler.postDelayed(hideHudRunnable, 850L)
+            handler.postDelayed(hideHudRunnable, 950L)
         }
     }
 
@@ -404,6 +584,16 @@ class PlayerActivity : AppCompatActivity() {
         tvResizeBadge?.setText(labelRes)
     }
 
+    private fun showPlayerError(detail: String) {
+        binding.tvPlayerErrorDetail.text = detail
+        binding.btnErrorTranscode.visibility =
+            if (!isAudioMode && ffmpegEnabled && !isUsingTranscode) View.VISIBLE else View.GONE
+        binding.layoutPlayerError.visibility = View.VISIBLE
+        if (isTv) {
+            binding.btnErrorRetry.requestFocus()
+        }
+    }
+
     private fun setupErrorButtons() {
         binding.btnErrorClose.setOnClickListener { finish() }
         binding.btnErrorRetry.setOnClickListener {
@@ -417,6 +607,14 @@ class PlayerActivity : AppCompatActivity() {
                 hasRetriedWithTranscode = false
                 loadCurrentVideo(useTranscode = false)
             }
+        }
+        binding.btnErrorTranscode.setOnClickListener {
+            val item = videoQueue.getOrNull(queueIndex) ?: return@setOnClickListener
+            binding.layoutPlayerError.visibility = View.GONE
+            val resumeAt = videoPlayer?.currentPosition?.takeIf { it > 0L }
+                ?: prefs.getResumePosition(item.progressKey)
+            hasRetriedWithTranscode = true
+            loadVideoItem(item, useTranscode = true, explicitPosMs = resumeAt)
         }
     }
 
@@ -533,19 +731,17 @@ class PlayerActivity : AppCompatActivity() {
                     loadVideoItem(item, useTranscode = true, explicitPosMs = resumeAt)
                     return
                 }
-                binding.tvPlayerErrorDetail.text =
-                    "${getString(R.string.err_playback_msg)}\n(${error.errorCodeName})"
-                binding.layoutPlayerError.visibility = View.VISIBLE
+                showPlayerError("${getString(R.string.err_playback_msg)}\n(${error.errorCodeName})")
             }
         })
 
-        loadCurrentVideo(useTranscode = false)
+        loadCurrentVideo(useTranscode = isUsingTranscode)
     }
 
     private fun loadCurrentVideo(useTranscode: Boolean) {
         val item = videoQueue.getOrNull(queueIndex)
         if (item == null || serverUrl.isBlank()) {
-            binding.layoutPlayerError.visibility = View.VISIBLE
+            showPlayerError(getString(R.string.err_playback_msg))
             return
         }
         hasRetriedWithTranscode = useTranscode
@@ -559,6 +755,7 @@ class PlayerActivity : AppCompatActivity() {
         explicitPosMs: Long
     ) {
         val exo = videoPlayer ?: return
+        isUsingTranscode = useTranscode
         binding.layoutPlayerError.visibility = View.GONE
         tvPlayerTitle?.text = item.title
         updateQueueNavButtons()
@@ -617,7 +814,7 @@ class PlayerActivity : AppCompatActivity() {
             val controller = try {
                 future.get()
             } catch (_: Exception) {
-                binding.layoutPlayerError.visibility = View.VISIBLE
+                showPlayerError(getString(R.string.err_playback_msg))
                 return@addListener
             }
 
@@ -640,9 +837,7 @@ class PlayerActivity : AppCompatActivity() {
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    binding.tvPlayerErrorDetail.text =
-                        "${getString(R.string.err_playback_msg)}\n(${error.errorCodeName})"
-                    binding.layoutPlayerError.visibility = View.VISIBLE
+                    showPlayerError("${getString(R.string.err_playback_msg)}\n(${error.errorCodeName})")
                 }
             })
 
@@ -660,6 +855,9 @@ class PlayerActivity : AppCompatActivity() {
             }
             updatePlayPauseIcon()
             binding.playerView.showController()
+            if (isTv) {
+                btnPlayPause?.requestFocus()
+            }
         }, ContextCompat.getMainExecutor(this))
     }
 
@@ -702,6 +900,7 @@ class PlayerActivity : AppCompatActivity() {
         if (queueIndex > 0 && exo.currentPosition < 5_000L) {
             saveCurrentVideoProgress()
             queueIndex -= 1
+            isUsingTranscode = false
             loadCurrentVideo(useTranscode = false)
         } else {
             exo.seekTo(0L)
@@ -721,6 +920,7 @@ class PlayerActivity : AppCompatActivity() {
                 saveCurrentVideoProgress()
             }
             queueIndex += 1
+            isUsingTranscode = false
             loadCurrentVideo(useTranscode = false)
         } else if (autoAdvance) {
             finish()
@@ -747,10 +947,14 @@ class PlayerActivity : AppCompatActivity() {
         val player = activePlayer ?: return
         val dialogView = layoutInflater.inflate(R.layout.dialog_tracks_speed, null)
         val chipGroupSpeed = dialogView.findViewById<ChipGroup>(R.id.chipGroupSpeed)
+        val tvSubSizeHeader = dialogView.findViewById<TextView>(R.id.tvSubSizeHeader)
+        val chipGroupSubSize = dialogView.findViewById<ChipGroup>(R.id.chipGroupSubSize)
         val rgSubtitles = dialogView.findViewById<RadioGroup>(R.id.rgSubtitles)
         val rgAudio = dialogView.findViewById<RadioGroup>(R.id.rgAudio)
         val tvSubtitleHeader = dialogView.findViewById<TextView>(R.id.tvSubtitleHeader)
         val tvAudioHeader = dialogView.findViewById<TextView>(R.id.tvAudioHeader)
+        val layoutTranscodeOption = dialogView.findViewById<View>(R.id.layoutTranscodeOption)
+        val btnToggleTranscode = dialogView.findViewById<MaterialButton>(R.id.btnToggleTranscode)
 
         // 1. Speed chips
         currentSpeed = player.playbackParameters.speed
@@ -766,6 +970,7 @@ class PlayerActivity : AppCompatActivity() {
                 text = if (spd == 1.0f) "1.0x" else "${spd}x"
                 isCheckable = true
                 isChecked = isSelected
+                isFocusable = true
                 chipBackgroundColor = ColorStateList.valueOf(if (isSelected) orangeColor else cardColor)
                 setTextColor(if (isSelected) bgDark else textPrimary)
                 setOnClickListener {
@@ -783,22 +988,80 @@ class PlayerActivity : AppCompatActivity() {
             chipGroupSpeed.addView(chip)
         }
 
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.dialog_tracks_title)
+            .setView(dialogView)
+            .setPositiveButton(R.string.btn_close, null)
+            .create()
+
         if (isAudioMode) {
+            tvSubSizeHeader.visibility = View.GONE
+            chipGroupSubSize.visibility = View.GONE
             tvSubtitleHeader.visibility = View.GONE
             rgSubtitles.visibility = View.GONE
             tvAudioHeader.visibility = View.GONE
             rgAudio.visibility = View.GONE
+            layoutTranscodeOption.visibility = View.GONE
         } else {
+            // 2. Subtitle size chips
+            val currentPreset = prefs.getSubtitleSizePreset(isTv)
+            val sizePresets = listOf(
+                SubtitleSizePreset.SMALL to R.string.sub_size_small,
+                SubtitleSizePreset.NORMAL to R.string.sub_size_normal,
+                SubtitleSizePreset.LARGE to R.string.sub_size_large,
+                SubtitleSizePreset.EXTRA_LARGE to R.string.sub_size_xlarge
+            )
+            for ((preset, labelRes) in sizePresets) {
+                val isSelected = preset == currentPreset
+                val chip = Chip(this).apply {
+                    setText(labelRes)
+                    isCheckable = true
+                    isChecked = isSelected
+                    isFocusable = true
+                    chipBackgroundColor = ColorStateList.valueOf(if (isSelected) orangeColor else cardColor)
+                    setTextColor(if (isSelected) bgDark else textPrimary)
+                    setOnClickListener {
+                        prefs.setSubtitleSizePreset(preset)
+                        applySubtitleSize(preset)
+                        for (i in 0 until chipGroupSubSize.childCount) {
+                            val c = chipGroupSubSize.getChildAt(i) as? Chip ?: continue
+                            val active = c === this
+                            c.isChecked = active
+                            c.chipBackgroundColor =
+                                ColorStateList.valueOf(if (active) orangeColor else cardColor)
+                            c.setTextColor(if (active) bgDark else textPrimary)
+                        }
+                    }
+                }
+                chipGroupSubSize.addView(chip)
+            }
+
+            // 3. Subtitles & audio tracks
             val tracks = player.currentTracks
             populateSubtitleGroup(player, tracks, rgSubtitles, textPrimary, orangeColor)
             populateAudioGroup(player, tracks, rgAudio, textPrimary, orangeColor)
+
+            // 4. Optional PC FFmpeg stream mode toggle
+            if (ffmpegEnabled) {
+                layoutTranscodeOption.visibility = View.VISIBLE
+                btnToggleTranscode.setText(
+                    if (isUsingTranscode) R.string.stream_mode_ffmpeg else R.string.stream_mode_direct
+                )
+                btnToggleTranscode.setOnClickListener {
+                    val item = videoQueue.getOrNull(queueIndex) ?: return@setOnClickListener
+                    val nextTranscode = !isUsingTranscode
+                    val resumeAt = videoPlayer?.currentPosition?.takeIf { it > 0L }
+                        ?: prefs.getResumePosition(item.progressKey)
+                    dialog.dismiss()
+                    hasRetriedWithTranscode = nextTranscode
+                    loadVideoItem(item, useTranscode = nextTranscode, explicitPosMs = resumeAt)
+                }
+            } else {
+                layoutTranscodeOption.visibility = View.GONE
+            }
         }
 
-        MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.dialog_tracks_title)
-            .setView(dialogView)
-            .setPositiveButton(R.string.btn_close, null)
-            .show()
+        dialog.show()
     }
 
     private fun populateSubtitleGroup(
@@ -913,6 +1176,7 @@ class PlayerActivity : AppCompatActivity() {
             setTextColor(textColor)
             buttonTintList = ColorStateList.valueOf(accentColor)
             textSize = 14.5f
+            isFocusable = true
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -962,6 +1226,9 @@ class PlayerActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         saveCurrentVideoProgress()
+        if (!isAudioMode) {
+            releaseVideoPlayer()
+        }
     }
 
     override fun onDestroy() {
@@ -973,11 +1240,14 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun releaseVideoPlayer() {
+        handler.removeCallbacks(progressSaverRunnable)
         binding.playerView.player = null
         videoPlayer?.release()
         videoPlayer = null
         trackSelector = null
-        activePlayer = null
+        if (!isAudioMode) {
+            activePlayer = null
+        }
     }
 
     private fun releaseAudioController() {
@@ -985,7 +1255,9 @@ class PlayerActivity : AppCompatActivity() {
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
         audioController = null
-        activePlayer = null
+        if (isAudioMode) {
+            activePlayer = null
+        }
     }
 
     companion object {

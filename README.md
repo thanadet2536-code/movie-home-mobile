@@ -36,12 +36,24 @@
      python pc/home_stream_pc.py --headless --folder "D:\Movies" --port 8765
      ```
 
-### 2. ฝั่งมือถือ (Android 8.0 / API 26 ขึ้นไป)
+### 2. ฝั่งมือถือ Android และกล่อง Xiaomi Mi Box 4 (`API 26+`)
 
-1. ดาวน์โหลดไฟล์ **`movie-home-mobile-vX.Y.Z.apk`** (Signed Release APK) จาก [GitHub Releases](https://github.com/thanadet2536-code/movie-home-mobile/releases) มาติดตั้งบนมือถือ
-   > หมายเหตุ: หากใช้ Debug APK จาก GitHub Actions Artifact เพื่อทดสอบชั่วคราว จะไม่สามารถอัปเดตทับด้วย Signed Release APK ได้โดยตรง ต้องถอนการติดตั้งตัว Debug ออกก่อน
-2. เชื่อมต่อ Wi-Fi วงเดียวกับ PC
-3. เปิดแอป **HomeStream** แล้วกดปุ่ม **"ค้นหาคอมในบ้านอัตโนมัติ"** (หรือกรอก `IP:8765` ตามที่แสดงบนหน้าต่าง PC)
+ใช้ไฟล์ **`movie-home-mobile-vX.Y.Z.apk`** ตัวเดียวกัน (Universal Signed Release APK) ทั้งบนมือถือและ Android TV จาก [GitHub Releases](https://github.com/thanadet2536-code/movie-home-mobile/releases):
+> หมายเหตุ: หากใช้ Debug APK จาก GitHub Actions Artifact เพื่อทดสอบชั่วคราว จะไม่สามารถอัปเดตทับด้วย Signed Release APK ได้โดยตรง ต้องถอนการติดตั้งตัว Debug ออกก่อน
+
+- **บนมือถือ Android**: ติดตั้ง APK, เชื่อมต่อ Wi-Fi บ้านเดียวกับ PC แล้วกด **"ค้นหาคอมในบ้านอัตโนมัติ"** (หรือกรอก `IP:8765`)
+- **บน Xiaomi Mi Box 4 / Android TV**:
+  1. นำไฟล์ APK ลงกล่องด้วยวิธีใดวิธีหนึ่ง:
+     - คัดลอกใส่ **USB Flash Drive** เสียบเข้าพอร์ต USB ของ Mi Box 4 แล้วเปิดติดตั้งผ่านตัวจัดการไฟล์ (เปิดอนุญาต *แหล่งที่ไม่รู้จัก* ใน `การตั้งค่า → แอป → ความปลอดภัยและข้อจำกัด`)
+     - ส่งไฟล์ผ่าน Wi-Fi ด้วยแอป **Send Files to TV** จาก Play Store
+     - หรือผ่าน ADB: `adb connect <TV_IP>:5555 && adb install movie-home-mobile-vX.Y.Z.apk`
+  2. แอปจะแสดงบนหน้า Home ของ Android TV อัตโนมัติ พร้อม UI ฝั่งซ้าย + Grid สำหรับรีโมต, Auto-focus การ์ด **ดูต่อ**, และค้นหา PC อัตโนมัติ
+  3. **การควบคุมด้วยรีโมตขณะดูหนัง**:
+     - `OK`: เล่น / หยุดชั่วคราว (`กด OK ค้าง` หรือ `Menu`: เปิดเลือกซับ, ขนาดซับ, เสียง, ความเร็ว และสลับโหมด PC FFmpeg)
+     - `ซ้าย / ขวา`: กรอ `-10 / +10 วินาที` (กดรัวเพื่อสะสมเวลาได้)
+     - `ขึ้น / ลง`: เปิดแถบควบคุมและแถบเลื่อนเวลา
+     - `Back`: ซ่อนแถบควบคุมก่อน แล้วกดซ้ำเพื่อออก
+  4. เวอร์ชันถัดไปสามารถกด **อัปเดต** ภายในแอปบนหน้าจอทีวีได้ทันที (ใช้ใบรับรองเซ็นเดียวกัน)
 
 ---
 
@@ -53,7 +65,7 @@
 | `pc/player.html` | หน้า Web Player สำรองในธีม VLC Dark + Orange |
 | `pc/start_windows.bat` | ตัวเปิดโปรแกรมสำหรับ Windows |
 | `pc/test_server.py` | Unit tests สำหรับ PC server (`unittest`) |
-| `android/` | แอป Android Kotlin + Media3 ExoPlayer + MediaSessionService + GitHub Updater |
+| `android/` | แอป Android / Android TV Kotlin + Media3 ExoPlayer + MediaSessionService + GitHub Updater |
 | `.github/workflows/build-apk.yml` | CI ทดสอบ PC + Android unit tests และ build Debug APK artifact (ไม่สร้าง Release) |
 | `.github/workflows/release-apk.yml` | CD ตรวจ Secrets แบบ Strict, build & verify Signed Release APK + PC zip + `.sha256` ลง GitHub Releases |
 
@@ -61,8 +73,9 @@
 
 ## สำหรับผู้พัฒนาและผู้ดูแลการปล่อยเวอร์ชัน
 
-- แผนการออกแบบและเกณฑ์ทดสอบ: [docs/PLAN.md](docs/PLAN.md)
-- คู่มือสร้าง Keystore, ตั้ง GitHub Secrets และปล่อยเวอร์ชัน (`v0.1.0`): [docs/RELEASE_SETUP.md](docs/RELEASE_SETUP.md)
+- แผนการออกแบบและเกณฑ์ทดสอบหลัก: [docs/PLAN.md](docs/PLAN.md)
+- แผนพัฒนาต่อสำหรับ Xiaomi Mi Box 4 (`v0.2.0`): [docs/PLAN_MIBOX4.md](docs/PLAN_MIBOX4.md)
+- คู่มือสร้าง Keystore, ตั้ง GitHub Secrets และปล่อยเวอร์ชัน: [docs/RELEASE_SETUP.md](docs/RELEASE_SETUP.md)
 
 คำสั่งทดสอบในเครื่อง:
 

@@ -107,6 +107,15 @@ class PreferencesStore(context: Context) {
         return map
     }
 
+    fun getSubtitleSizePreset(isTv: Boolean): SubtitleSizePreset {
+        val raw = prefs.getString(KEY_SUBTITLE_SIZE, null)
+        return SubtitleSizePreset.fromWire(raw, isTv)
+    }
+
+    fun setSubtitleSizePreset(preset: SubtitleSizePreset) {
+        prefs.edit().putString(KEY_SUBTITLE_SIZE, preset.wireName).apply()
+    }
+
     private fun parseProgressEntry(key: String, raw: String): PlaybackProgress? {
         return try {
             val obj = JSONObject(raw)
@@ -121,6 +130,20 @@ class PreferencesStore(context: Context) {
         }
     }
 
+    enum class SubtitleSizePreset(val wireName: String, val fractionMultiplier: Float) {
+        SMALL("small", 0.85f),
+        NORMAL("normal", 1.10f),
+        LARGE("large", 1.35f),
+        EXTRA_LARGE("xlarge", 1.65f);
+
+        companion object {
+            fun fromWire(value: String?, isTv: Boolean): SubtitleSizePreset {
+                val found = values().firstOrNull { it.wireName.equals(value, ignoreCase = true) }
+                return found ?: if (isTv) LARGE else NORMAL
+            }
+        }
+    }
+
     companion object {
         private const val PREFS_NAME = "homestream_prefs"
         private const val PROGRESS_PREFS_NAME = "homestream_progress"
@@ -131,6 +154,7 @@ class PreferencesStore(context: Context) {
         private const val KEY_LAST_UPDATE_CHECK = "last_update_check_ms"
         private const val KEY_CACHED_RELEASE = "cached_release_json"
         private const val KEY_DISMISSED_UPDATE_TAG = "dismissed_update_tag"
+        private const val KEY_SUBTITLE_SIZE = "subtitle_size_preset"
 
         const val MIN_RESUME_MS = 5_000L
         const val END_MARGIN_MS = 10_000L

@@ -1,5 +1,6 @@
 package io.homestream.app.ui
 
+import android.util.TypedValue
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -11,6 +12,7 @@ import io.homestream.app.data.PlaybackProgress
 import io.homestream.app.databinding.ItemContinueWatchingBinding
 
 class ContinueWatchingAdapter(
+    private val isTv: Boolean = false,
     private val onResumeClick: (MediaItem) -> Unit
 ) : RecyclerView.Adapter<ContinueWatchingAdapter.ViewHolder>() {
 
@@ -36,7 +38,7 @@ class ContinueWatchingAdapter(
             parent,
             false
         )
-        return ViewHolder(binding, onResumeClick)
+        return ViewHolder(binding, isTv, onResumeClick)
     }
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
@@ -46,6 +48,7 @@ class ContinueWatchingAdapter(
 
     class ViewHolder(
         private val binding: ItemContinueWatchingBinding,
+        isTv: Boolean,
         private val onResumeClick: (MediaItem) -> Unit
     ) : RecyclerView.ViewHolder(binding.root) {
 
@@ -54,6 +57,11 @@ class ContinueWatchingAdapter(
         init {
             binding.root.setOnClickListener {
                 boundItem?.let(onResumeClick)
+            }
+            if (isTv) {
+                binding.tvContinueTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+                binding.tvContinueSubtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                TvMode.applyFocusScale(binding.root, focusedScale = 1.02f)
             }
         }
 

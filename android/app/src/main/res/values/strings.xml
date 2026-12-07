@@ -70,18 +70,35 @@
     <string name="hud_volume_fmt">เสียง %1$d%%</string>
     <string name="hud_seek_back">-10 วินาที</string>
     <string name="hud_seek_fwd">+10 วินาที</string>
+    <string name="hud_play">เล่นต่อ</string>
+    <string name="hud_pause">หยุดชั่วคราว</string>
     <string name="msg_retrying_transcode">กำลังลองแปลงสัญญาณจาก PC…</string>
     <string name="err_playback_title">เล่นไฟล์นี้ไม่ได้</string>
     <string name="err_playback_msg">ไม่สามารถเล่นไฟล์สื่อได้ กรุณาตรวจสอบการเชื่อมต่อ Wi-Fi หรือเซิร์ฟเวอร์บน PC</string>
+    <string name="btn_try_ffmpeg">ลองโหมด PC แปลงสัญญาณ (FFmpeg)</string>
 
-    <!-- Tracks & Speed Dialog -->
+    <!-- Tracks, Subtitle Size & Speed Dialog -->
     <string name="dialog_tracks_title">ซับไตเติล เสียง และความเร็ว</string>
     <string name="section_subtitles">ซับไตเติล</string>
+    <string name="section_subtitle_size">ขนาดตัวอักษรซับไตเติล</string>
+    <string name="sub_size_small">เล็ก</string>
+    <string name="sub_size_normal">ปกติ</string>
+    <string name="sub_size_large">ใหญ่</string>
+    <string name="sub_size_xlarge">ใหญ่มาก</string>
     <string name="section_audio">แทร็กเสียง</string>
     <string name="section_speed">ความเร็วในการเล่น</string>
+    <string name="section_stream_mode">โหมดส่งสัญญาณจาก PC</string>
+    <string name="stream_mode_direct">กำลังเล่นตรง (คลิกเพื่อสลับเป็น PC แปลงสัญญาณ)</string>
+    <string name="stream_mode_ffmpeg">กำลังแปลงสัญญาณผ่าน PC (คลิกเพื่อกลับไปสตรีมตรง)</string>
     <string name="sub_off">ปิดซับไตเติล</string>
     <string name="no_audio_tracks">มีแทร็กเสียงเดียว</string>
     <string name="btn_close">ปิด</string>
+
+    <!-- TV Rail -->
+    <string name="tv_rail_search">ค้นหา</string>
+    <string name="tv_rail_refresh">รีเฟรช</string>
+    <string name="tv_rail_connect_pc">เชื่อม PC</string>
+    <string name="tv_rail_update">อัปเดต</string>
 
     <!-- Update Dialog & Verification -->
     <string name="update_banner_fmt">มีเวอร์ชันใหม่ v%1$s แตะเพื่ออัปเดต</string>
@@ -93,6 +110,7 @@
     <string name="update_downloading_fmt">กำลังดาวน์โหลดและตรวจสอบความถูกต้อง… %1$d%%</string>
     <string name="update_verifying">กำลังตรวจ SHA-256 และลายเซ็นแอป…</string>
     <string name="update_need_install_perm">ต้องอนุญาตติดตั้งแอปจากแหล่งนี้ก่อน แล้วกดอัปเดตอีกครั้ง</string>
+    <string name="update_tv_install_perm_guide">กรุณาเปิด การตั้งค่า → แอป → ความปลอดภัยและข้อจำกัด → แหล่งที่ไม่รู้จัก แล้วอนุญาต HomeStream จากนั้นกลับมาลองใหม่</string>
     <string name="btn_open_settings">เปิดการตั้งค่า</string>
     <string name="btn_update_now">ดาวน์โหลดและติดตั้ง</string>
     <string name="btn_later">ไว้ทีหลัง</string>

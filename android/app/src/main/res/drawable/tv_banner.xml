@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+
+    <!-- Dark VLC Background -->
+    <path
+        android:fillColor="#161616"
+        android:pathData="M0,0 L320,0 L320,180 L0,180 Z" />
+
+    <!-- Subtle Card Backdrop -->
+    <path
+        android:fillColor="#1F1F1F"
+        android:pathData="M14,14 L306,14 C308.2,14 310,15.8 310,18 L310,162 C310,164.2 308.2,166 306,166 L14,166 C11.8,166 10,164.2 10,162 L10,18 C10,15.8 11.8,14 14,14 Z" />
+
+    <!-- VLC Orange Top & Bottom Accent Strips -->
+    <path
+        android:fillColor="#FF8800"
+        android:pathData="M0,0 L320,0 L320,6 L0,6 Z" />
+    <path
+        android:fillColor="#E65100"
+        android:pathData="M0,174 L320,174 L320,180 L0,180 Z" />
+
+    <!-- Large VLC Cone Emblem on Left -->
+    <path
+        android:fillColor="#E65100"
+        android:pathData="M34,126 L122,126 L128,136 C129.2,138.5 127.4,140 124,140 L32,140 C28.6,140 26.8,138.5 28,136 Z" />
+    <path
+        android:fillColor="#FF8800"
+        android:pathData="M69,40 C70.8,35.5 74.2,33 78,33 C81.8,33 85.2,35.5 87,40 L116,126 L40,126 Z" />
+    <path
+        android:fillColor="#F5F5F5"
+        android:pathData="M59.5,68 L96.5,68 L102,84 L54,84 Z" />
+    <path
+        android:fillColor="#F5F5F5"
+        android:pathData="M49.5,98 L106.5,98 L112,114 L44,114 Z" />
+
+    <!-- TV Screen Frame + Play Emblem on Right -->
+    <path
+        android:fillColor="#262626"
+        android:strokeWidth="2.5"
+        android:strokeColor="#FF8800"
+        android:pathData="M150,46 L284,46 C288.4,46 292,49.6 292,54 L292,122 C292,126.4 288.4,130 284,130 L150,130 C145.6,130 142,126.4 142,122 L142,54 C142,49.6 145.6,46 150,46 Z" />
+
+    <!-- TV Stand -->
+    <path
+        android:fillColor="#FF8800"
+        android:pathData="M202,136 L232,136 L242,142 L192,142 Z" />
+
+    <!-- Orange Play Circle Inside TV -->
+    <path
+        android:fillColor="#FF8800"
+        android:pathData="M217,64 C230.3,64 241,74.7 241,88 C241,101.3 230.3,112 217,112 C203.7,112 193,101.3 193,88 C193,74.7 203.7,64 217,64 Z" />
+    <path
+        android:fillColor="#161616"
+        android:pathData="M210,76 L230,88 L210,100 Z" />
+
+</vector>
