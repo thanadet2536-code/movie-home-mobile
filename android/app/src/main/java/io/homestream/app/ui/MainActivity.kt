@@ -557,7 +557,7 @@ class MainActivity : AppCompatActivity() {
             when (currentTab) {
                 TabFilter.VIDEO -> item.kind == MediaKind.VIDEO
                 TabFilter.AUDIO -> item.kind == MediaKind.AUDIO
-                TabFilter.ALL -> true
+                TabFilter.ALL, TabFilter.PC_BROWSE -> true
             }
         }
 
