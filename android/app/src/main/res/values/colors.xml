@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="vlc_bg">#121212</color>
+    <color name="vlc_surface">#1E1E1E</color>
+    <color name="vlc_card">#242424</color>
+    <color name="vlc_card_elevated">#2C2C2C</color>
+    <color name="vlc_orange">#FF8800</color>
+    <color name="vlc_orange_pressed">#E65100</color>
+    <color name="vlc_orange_light">#FFB74D</color>
+    <color name="vlc_orange_tint">#26FF8800</color>
+    <color name="vlc_text_primary">#F5F5F5</color>
+    <color name="vlc_text_secondary">#A8A8A8</color>
+    <color name="vlc_divider">#2C2C2C</color>
+    <color name="vlc_error">#EF5350</color>
+    <color name="vlc_success">#66BB6A</color>
+    <color name="vlc_scrim">#99000000</color>
+    <color name="launcher_bg">#181818</color>
+</resources>

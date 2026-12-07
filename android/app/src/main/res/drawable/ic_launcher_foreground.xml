@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Cone base -->
+    <path
+        android:fillColor="#E65100"
+        android:pathData="M26,75 L82,75 L85,81 C85.6,82.3 84.7,84 83.2,84 L24.8,84 C23.3,84 22.4,82.3 23,81 Z" />
+    <!-- Cone body -->
+    <path
+        android:fillColor="#FF8800"
+        android:pathData="M48.5,25 C49.3,22.8 51.4,21.5 54,21.5 C56.6,21.5 58.7,22.8 59.5,25 L76,75 L32,75 Z" />
+    <!-- Subtle right shading -->
+    <path
+        android:fillColor="#F57C00"
+        android:pathData="M54,21.5 C56.6,21.5 58.7,22.8 59.5,25 L76,75 L54,75 Z" />
+    <!-- White cone stripe upper -->
+    <path
+        android:fillColor="#FFF5F5F5"
+        android:pathData="M44.3,37.5 L63.7,37.5 L66.5,46 L41.5,46 Z" />
+    <!-- White cone stripe lower -->
+    <path
+        android:fillColor="#FFF5F5F5"
+        android:pathData="M37.9,57 L70.1,57 L72.9,65.5 L35.1,65.5 Z" />
+    <!-- Small dark play badge at center -->
+    <path
+        android:fillColor="#181818"
+        android:pathData="M50,47.5 L50,56.5 L58.5,52 Z" />
+</vector>

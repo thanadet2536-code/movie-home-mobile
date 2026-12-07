@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.HomeStream" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/vlc_orange</item>
+        <item name="colorOnPrimary">@color/vlc_bg</item>
+        <item name="colorPrimaryContainer">@color/vlc_orange_tint</item>
+        <item name="colorOnPrimaryContainer">@color/vlc_orange_light</item>
+        <item name="colorSecondary">@color/vlc_orange_light</item>
+        <item name="colorOnSecondary">@color/vlc_bg</item>
+        <item name="android:colorBackground">@color/vlc_bg</item>
+        <item name="colorSurface">@color/vlc_surface</item>
+        <item name="colorSurfaceVariant">@color/vlc_card</item>
+        <item name="colorOnSurface">@color/vlc_text_primary</item>
+        <item name="colorOnSurfaceVariant">@color/vlc_text_secondary</item>
+        <item name="colorOutline">@color/vlc_divider</item>
+        <item name="android:windowBackground">@color/vlc_bg</item>
+        <item name="android:statusBarColor">@color/vlc_surface</item>
+        <item name="android:navigationBarColor">@color/vlc_surface</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.HomeStream.Dialog</item>
+    </style>
+
+    <style name="Theme.HomeStream.Player" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/vlc_orange</item>
+        <item name="colorOnPrimary">@color/vlc_bg</item>
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:statusBarColor">@android:color/black</item>
+        <item name="android:navigationBarColor">@android:color/black</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.HomeStream.Dialog</item>
+    </style>
+
+    <style name="ThemeOverlay.HomeStream.Dialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="colorSurface">@color/vlc_surface</item>
+        <item name="colorOnSurface">@color/vlc_text_primary</item>
+        <item name="colorPrimary">@color/vlc_orange</item>
+    </style>
+</resources>

@@ -1,33 +1,930 @@
-<!doctype html><html lang="th"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>HomeStream</title><style>
-body{font-family:system-ui;background:#0f1115;color:#eee;margin:0;padding:14px}
-input{width:100%;padding:12px;border-radius:12px;border:0;font-size:16px;box-sizing:border-box}
-.chip{padding:8px 16px;border-radius:999px;border:1px solid #444;background:#1b1f27;color:#eee;margin:10px 6px 10px 0}
-.chip.on{background:#0b4f8c}.item{padding:12px;border-bottom:1px solid #262b35;cursor:pointer}
-.item small{color:#9aa3b2}video,audio{width:100%;margin:12px 0;background:#000}
-video::cue{font-size:1.1em;background:rgba(0,0,0,.7)}
-</style><h2>HomeStream</h2>
-<input id="q" placeholder="ค้นหาหนัง / เพลง...">
-<div><button class="chip on" data-k="all">ทั้งหมด</button><button class="chip" data-k="video">วิดีโอ</button><button class="chip" data-k="audio">เพลง</button></div>
-<div id="player"></div><div id="list"></div>
-<script>
-let items=[],kind='all';
-async function load(){items=await(await fetch('/api/list')).json();render()}
-function render(){const q=document.getElementById('q').value.toLowerCase();
- document.getElementById('list').innerHTML=items.filter(i=>(kind=='all'||i.kind==kind)&&i.name.toLowerCase().includes(q))
- .map(i=>`<div class="item" onclick="play(${items.indexOf(i)})">${i.kind=='video'?'🎬':'🎵'} ${i.name}${i.subs.length?' 💬':''}<br><small>${i.folder} • ${(i.size/1048576).toFixed(1)} MB</small></div>`).join('')||'ไม่พบไฟล์'}
-function play(idx){const i=items[idx],src='/stream?path='+encodeURIComponent(i.path);
- const tracks=i.subs.map((s,n)=>`<track kind="subtitles" label="${s.label}" srclang="th" src="/subtitle?path=${encodeURIComponent(s.path)}" ${n==0?'default':''}>`).join('');
- const tag=i.kind=='video'?'video':'audio';
- document.getElementById('player').innerHTML=`<${tag} id="v" controls autoplay crossorigin="anonymous" src="${src}">${tracks}</${tag}><div>${i.name}</div>`;
- const v=document.getElementById('v'),key='pos:'+i.path;
- v.onloadedmetadata=()=>{const t=+localStorage.getItem(key)||0;if(t>10&&t<v.duration-10)v.currentTime=t;
-   if(v.textTracks[0])v.textTracks[0].mode='showing'};
- v.ontimeupdate=()=>localStorage.setItem(key,v.currentTime);
- v.onended=()=>{if(idx+1<items.length)play(idx+1)};window.scrollTo(0,0)}
-document.getElementById('q').oninput=render;
-document.querySelectorAll('.chip').forEach(b=>b.onclick=()=>{kind=b.dataset.k;
- document.querySelectorAll('.chip').forEach(x=>x.classList.toggle('on',x==b));render()});
-load();
-</script></html>
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>HomeStream</title>
+  <style>
+    :root {
+      --bg: #121212;
+      --surface: #1E1E1E;
+      --card: #242424;
+      --card-hover: #2C2C2C;
+      --orange: #FF8800;
+      --orange-pressed: #E65100;
+      --orange-light: #FFB74D;
+      --text: #F5F5F5;
+      --text-dim: #A8A8A8;
+      --divider: #2C2C2C;
+      --radius: 14px;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans Thai", "Leelawadee UI", Tahoma, sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .app {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 12px 14px 48px;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 6px 2px 12px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .brand-title {
+      font-size: 1.25rem;
+      font-weight: 800;
+      letter-spacing: -0.01em;
+      line-height: 1.15;
+    }
+    .brand-sub {
+      font-size: 0.8rem;
+      color: var(--text-dim);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .icon-btn {
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--divider);
+      border-radius: 12px;
+      padding: 9px 14px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+      min-height: 40px;
+    }
+    .icon-btn:active { background: var(--card-hover); }
+
+    .player-stage {
+      background: var(--surface);
+      border: 1px solid var(--divider);
+      border-radius: var(--radius);
+      overflow: hidden;
+      margin-bottom: 14px;
+    }
+    .player-stage.hidden { display: none; }
+    .media-wrap {
+      background: #000;
+      width: 100%;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+    video, audio {
+      width: 100%;
+      display: block;
+      outline: none;
+    }
+    video {
+      max-height: 62vh;
+      background: #000;
+    }
+    audio {
+      padding: 14px;
+      background: #141414;
+    }
+    video::cue {
+      font-size: 1.1em;
+      line-height: 1.35;
+      background: rgba(0, 0, 0, 0.78);
+      color: #fff;
+    }
+    .now-playing {
+      padding: 12px 14px 10px;
+      border-top: 1px solid var(--divider);
+    }
+    .now-title-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .now-title {
+      font-size: 1.05rem;
+      font-weight: 700;
+      word-break: break-word;
+    }
+    .resume-pill {
+      display: inline-block;
+      background: rgba(255, 136, 0, 0.16);
+      color: var(--orange-light);
+      border: 1px solid rgba(255, 136, 0, 0.45);
+      border-radius: 999px;
+      padding: 3px 10px;
+      font-size: 0.78rem;
+      font-weight: 600;
+    }
+    .resume-pill.hidden { display: none; }
+    .now-meta {
+      margin-top: 4px;
+      font-size: 0.82rem;
+      color: var(--text-dim);
+    }
+
+    .controls-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 0 14px 14px;
+    }
+    .ctrl-btn {
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--divider);
+      border-radius: 10px;
+      padding: 9px 13px;
+      font-size: 0.9rem;
+      font-weight: 700;
+      cursor: pointer;
+      min-height: 42px;
+    }
+    .ctrl-btn.primary {
+      background: var(--orange);
+      color: #121212;
+      border-color: var(--orange);
+    }
+    .ctrl-btn.primary:active { background: var(--orange-pressed); }
+    .ctrl-btn:active { background: var(--card-hover); }
+    .ctrl-select {
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--divider);
+      border-radius: 10px;
+      padding: 8px 10px;
+      font-size: 0.88rem;
+      min-height: 42px;
+      max-width: 100%;
+    }
+    .toggle-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--card);
+      border: 1px solid var(--divider);
+      border-radius: 10px;
+      padding: 8px 12px;
+      font-size: 0.85rem;
+      min-height: 42px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .toggle-pill input {
+      accent-color: var(--orange);
+      width: 16px;
+      height: 16px;
+      margin: 0;
+    }
+    .player-alert {
+      margin: 0 14px 12px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(255, 136, 0, 0.12);
+      border: 1px solid rgba(255, 136, 0, 0.45);
+      color: var(--orange-light);
+      font-size: 0.88rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .player-alert.hidden { display: none; }
+
+    .search-wrap {
+      position: relative;
+      margin-bottom: 10px;
+    }
+    .search-input {
+      width: 100%;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--divider);
+      border-radius: var(--radius);
+      padding: 13px 44px 13px 14px;
+      font-size: 1rem;
+      outline: none;
+    }
+    .search-input:focus { border-color: var(--orange); }
+    .clear-btn {
+      position: absolute;
+      right: 8px;
+      top: 50%;
+      transform: translateY(-50%);
+      background: transparent;
+      border: 0;
+      color: var(--text-dim);
+      font-size: 1.1rem;
+      cursor: pointer;
+      padding: 6px 10px;
+    }
+    .clear-btn.hidden { display: none; }
+
+    .tabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 12px;
+      overflow-x: auto;
+    }
+    .chip {
+      padding: 9px 16px;
+      border-radius: 999px;
+      border: 1px solid var(--divider);
+      background: var(--surface);
+      color: var(--text-dim);
+      font-size: 0.92rem;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+      min-height: 40px;
+    }
+    .chip.on {
+      background: var(--orange);
+      color: #121212;
+      border-color: var(--orange);
+    }
+
+    .media-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .item {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      background: var(--card);
+      border: 1px solid var(--divider);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+      cursor: pointer;
+      overflow: hidden;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+    .item:hover { background: var(--card-hover); }
+    .item.active {
+      border-color: var(--orange);
+      background: #28221A;
+    }
+    .item-badge {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: rgba(255, 136, 0, 0.14);
+      color: var(--orange);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.25rem;
+      flex-shrink: 0;
+      font-weight: 800;
+    }
+    .item-body {
+      min-width: 0;
+      flex: 1;
+    }
+    .item-title {
+      font-size: 1rem;
+      font-weight: 700;
+      color: var(--text);
+      word-break: break-word;
+      line-height: 1.3;
+    }
+    .item-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-top: 4px;
+      font-size: 0.82rem;
+      color: var(--text-dim);
+    }
+    .tag {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      background: #333;
+      color: var(--text);
+    }
+    .tag-cc {
+      background: rgba(255, 136, 0, 0.2);
+      color: var(--orange-light);
+    }
+    .tag-resume {
+      background: rgba(255, 136, 0, 0.16);
+      color: var(--orange);
+    }
+    .progress-track {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 3px;
+      background: rgba(255, 255, 255, 0.08);
+    }
+    .progress-fill {
+      height: 100%;
+      background: var(--orange);
+    }
+    .empty {
+      text-align: center;
+      padding: 40px 16px;
+      color: var(--text-dim);
+      background: var(--surface);
+      border: 1px dashed var(--divider);
+      border-radius: var(--radius);
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true">
+          <rect width="36" height="36" rx="9" fill="#242424"/>
+          <polygon points="18,4 7,28 29,28" fill="#FF8800"/>
+          <polygon points="13,16 23,16 25,21 11,21" fill="#FFFFFF"/>
+          <rect x="6" y="28" width="24" height="4" rx="1.5" fill="#E65100"/>
+        </svg>
+        <div>
+          <div class="brand-title">HomeStream</div>
+          <div class="brand-sub" id="server-subtitle">กำลังเชื่อมต่อเซิร์ฟเวอร์...</div>
+        </div>
+      </div>
+      <button type="button" class="icon-btn" id="refresh-btn">รีเฟรช</button>
+    </header>
+
+    <section class="player-stage hidden" id="player-stage">
+      <div class="media-wrap" id="media-wrap"></div>
+      <div class="now-playing">
+        <div class="now-title-row">
+          <div class="now-title" id="now-title"></div>
+          <span class="resume-pill hidden" id="resume-pill"></span>
+        </div>
+        <div class="now-meta" id="now-meta"></div>
+      </div>
+      <div class="controls-bar">
+        <button type="button" class="ctrl-btn" id="prev-btn">⏮ ก่อนหน้า</button>
+        <button type="button" class="ctrl-btn" id="skip-back-btn">-10 วิ</button>
+        <button type="button" class="ctrl-btn primary" id="play-pause-btn">▶ เล่น/หยุด</button>
+        <button type="button" class="ctrl-btn" id="skip-fwd-btn">+10 วิ</button>
+        <button type="button" class="ctrl-btn" id="next-btn">ถัดไป ⏭</button>
+        <select class="ctrl-select" id="sub-select" aria-label="เลือกซับไตเติล"></select>
+        <select class="ctrl-select" id="speed-select" aria-label="ความเร็ว">
+          <option value="0.75">0.75x</option>
+          <option value="1" selected>1.0x</option>
+          <option value="1.25">1.25x</option>
+          <option value="1.5">1.5x</option>
+          <option value="2">2.0x</option>
+        </select>
+        <label class="toggle-pill">
+          <input type="checkbox" id="autonext-chk" checked>
+          <span>เล่นถัดไปอัตโนมัติ</span>
+        </label>
+      </div>
+      <div class="player-alert hidden" id="player-alert">
+        <span id="player-alert-text"></span>
+        <button type="button" class="ctrl-btn primary" id="transcode-btn">ลองแปลงสตรีมสด (FFmpeg)</button>
+      </div>
+    </section>
+
+    <div class="search-wrap">
+      <input id="search-input" class="search-input" type="search" placeholder="ค้นหาหนัง ซีรีส์ หรือเพลง..." autocomplete="off">
+      <button type="button" id="clear-search-btn" class="clear-btn hidden" aria-label="ล้างคำค้นหา">✕</button>
+    </div>
+
+    <div class="tabs" id="tabs">
+      <button type="button" class="chip on" data-kind="all">ทั้งหมด</button>
+      <button type="button" class="chip" data-kind="video">วิดีโอ</button>
+      <button type="button" class="chip" data-kind="audio">เพลง</button>
+    </div>
+
+    <div class="media-list" id="media-list"></div>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      function escapeHtml(value) {
+        return String(value == null ? "" : value)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      var state = {
+        items: [],
+        filtered: [],
+        kind: "all",
+        query: "",
+        activeId: null,
+        mediaEl: null,
+        serverInfo: { name: "HomeStream", ffmpeg: false },
+        lastSavedAt: 0,
+        transcodeAttempted: false
+      };
+
+      var serverSubEl = document.getElementById("server-subtitle");
+      var refreshBtn = document.getElementById("refresh-btn");
+      var playerStage = document.getElementById("player-stage");
+      var mediaWrap = document.getElementById("media-wrap");
+      var nowTitleEl = document.getElementById("now-title");
+      var nowMetaEl = document.getElementById("now-meta");
+      var resumePillEl = document.getElementById("resume-pill");
+      var subSelectEl = document.getElementById("sub-select");
+      var speedSelectEl = document.getElementById("speed-select");
+      var autoNextChk = document.getElementById("autonext-chk");
+      var playerAlertEl = document.getElementById("player-alert");
+      var playerAlertTextEl = document.getElementById("player-alert-text");
+      var transcodeBtn = document.getElementById("transcode-btn");
+      var searchInput = document.getElementById("search-input");
+      var clearSearchBtn = document.getElementById("clear-search-btn");
+      var tabsEl = document.getElementById("tabs");
+      var listEl = document.getElementById("media-list");
+
+      function storageKey(item) {
+        return "homestream_pos:" + (item.id || item.path);
+      }
+
+      function getSavedProgress(item) {
+        try {
+          var raw = localStorage.getItem(storageKey(item));
+          if (!raw) {
+            var legacy = localStorage.getItem("pos:" + item.path);
+            if (legacy) {
+              var legacyNum = Number(legacy);
+              if (isFinite(legacyNum) && legacyNum > 0) {
+                return { time: legacyNum, duration: 0 };
+              }
+            }
+            return null;
+          }
+          var parsed = JSON.parse(raw);
+          if (parsed && typeof parsed.time === "number" && isFinite(parsed.time)) {
+            return {
+              time: parsed.time,
+              duration: typeof parsed.duration === "number" ? parsed.duration : 0
+            };
+          }
+        } catch (err) {
+          return null;
+        }
+        return null;
+      }
+
+      function saveProgress(item, time, duration) {
+        if (!item || !isFinite(time)) return;
+        try {
+          if (duration > 0 && time / duration >= 0.95) {
+            localStorage.removeItem(storageKey(item));
+            localStorage.removeItem("pos:" + item.path);
+            return;
+          }
+          if (time < 5) return;
+          localStorage.setItem(
+            storageKey(item),
+            JSON.stringify({ time: time, duration: isFinite(duration) ? duration : 0, updatedAt: Date.now() })
+          );
+        } catch (err) {
+          // Ignore storage quota issues
+        }
+      }
+
+      function clearProgress(item) {
+        if (!item) return;
+        try {
+          localStorage.removeItem(storageKey(item));
+          localStorage.removeItem("pos:" + item.path);
+        } catch (err) {
+          // Ignore
+        }
+      }
+
+      function formatSize(bytes) {
+        if (!bytes || bytes < 0) return "0 B";
+        if (bytes >= 1073741824) return (bytes / 1073741824).toFixed(2) + " GB";
+        if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + " MB";
+        return Math.round(bytes / 1024) + " KB";
+      }
+
+      function formatTime(seconds) {
+        var s = Math.max(0, Math.floor(seconds || 0));
+        var h = Math.floor(s / 3600);
+        var m = Math.floor((s % 3600) / 60);
+        var sec = s % 60;
+        var mm = (h > 0 && m < 10 ? "0" : "") + m;
+        var ss = (sec < 10 ? "0" : "") + sec;
+        return h > 0 ? h + ":" + mm + ":" + ss : mm + ":" + ss;
+      }
+
+      function updateTabsUi() {
+        var allCount = state.items.length;
+        var videoCount = 0;
+        var audioCount = 0;
+        for (var i = 0; i < state.items.length; i++) {
+          if (state.items[i].kind === "video") videoCount++;
+          else audioCount++;
+        }
+        var chips = tabsEl.querySelectorAll(".chip");
+        for (var j = 0; j < chips.length; j++) {
+          var chip = chips[j];
+          var k = chip.getAttribute("data-kind");
+          chip.classList.toggle("on", k === state.kind);
+          if (k === "all") chip.textContent = "ทั้งหมด (" + allCount + ")";
+          else if (k === "video") chip.textContent = "วิดีโอ (" + videoCount + ")";
+          else if (k === "audio") chip.textContent = "เพลง (" + audioCount + ")";
+        }
+      }
+
+      function applyFilters() {
+        var q = state.query.trim().toLowerCase();
+        var filtered = [];
+        for (var i = 0; i < state.items.length; i++) {
+          var item = state.items[i];
+          if (state.kind !== "all" && item.kind !== state.kind) continue;
+          if (q) {
+            var hay = ((item.name || "") + " " + (item.folder || "")).toLowerCase();
+            if (hay.indexOf(q) === -1) continue;
+          }
+          filtered.push(item);
+        }
+        state.filtered = filtered;
+        renderList();
+      }
+
+      function renderList() {
+        listEl.textContent = "";
+        if (!state.filtered.length) {
+          var empty = document.createElement("div");
+          empty.className = "empty";
+          empty.textContent = state.items.length ? "ไม่พบไฟล์ที่ตรงกับคำค้นหา" : "ยังไม่มีไฟล์สื่อในโฟลเดอร์ที่แชร์";
+          listEl.appendChild(empty);
+          return;
+        }
+
+        var frag = document.createDocumentFragment();
+        for (var i = 0; i < state.filtered.length; i++) {
+          var item = state.filtered[i];
+          var row = document.createElement("div");
+          row.className = "item" + (item.id === state.activeId ? " active" : "");
+          row.setAttribute("data-id", item.id);
+          row.setAttribute("role", "button");
+          row.setAttribute("tabindex", "0");
+
+          var badge = document.createElement("div");
+          badge.className = "item-badge";
+          badge.textContent = item.kind === "video" ? "🎬" : "🎵";
+          row.appendChild(badge);
+
+          var body = document.createElement("div");
+          body.className = "item-body";
+
+          var title = document.createElement("div");
+          title.className = "item-title";
+          title.textContent = item.name || item.title || "";
+          body.appendChild(title);
+
+          var meta = document.createElement("div");
+          meta.className = "item-meta";
+
+          var folderLabel = item.folder && item.folder !== "." ? item.folder : "โฟลเดอร์หลัก";
+          var infoSpan = document.createElement("span");
+          infoSpan.textContent = folderLabel + " • " + formatSize(item.size);
+          meta.appendChild(infoSpan);
+
+          if (item.subs && item.subs.length) {
+            var ccTag = document.createElement("span");
+            ccTag.className = "tag tag-cc";
+            ccTag.textContent = "CC " + item.subs.length;
+            meta.appendChild(ccTag);
+          }
+
+          var saved = getSavedProgress(item);
+          if (saved && saved.time > 5 && (!saved.duration || saved.time < saved.duration * 0.95)) {
+            var resTag = document.createElement("span");
+            resTag.className = "tag tag-resume";
+            resTag.textContent = "ดูต่อ " + formatTime(saved.time);
+            meta.appendChild(resTag);
+
+            if (saved.duration > 0) {
+              var trackBar = document.createElement("div");
+              trackBar.className = "progress-track";
+              var fillBar = document.createElement("div");
+              fillBar.className = "progress-fill";
+              fillBar.style.width = Math.min(100, Math.round((saved.time / saved.duration) * 100)) + "%";
+              trackBar.appendChild(fillBar);
+              row.appendChild(trackBar);
+            }
+          }
+
+          body.appendChild(meta);
+          row.appendChild(body);
+          frag.appendChild(row);
+        }
+        listEl.appendChild(frag);
+      }
+
+      function populateSubtitleSelect(item, mediaEl) {
+        subSelectEl.textContent = "";
+        var offOpt = document.createElement("option");
+        offOpt.value = "-1";
+        offOpt.textContent = "ซับ: ปิด";
+        subSelectEl.appendChild(offOpt);
+
+        var subs = item.subs || [];
+        if (!subs.length || item.kind !== "video") {
+          subSelectEl.disabled = true;
+          return;
+        }
+        subSelectEl.disabled = false;
+
+        var defaultIdx = 0;
+        for (var i = 0; i < subs.length; i++) {
+          if (subs[i].lang === "th") {
+            defaultIdx = i;
+            break;
+          }
+        }
+
+        for (var j = 0; j < subs.length; j++) {
+          var sub = subs[j];
+          var opt = document.createElement("option");
+          opt.value = String(j);
+          opt.textContent = "ซับ: " + (sub.label || sub.lang || ("Track " + (j + 1)));
+          if (j === defaultIdx) opt.selected = true;
+          subSelectEl.appendChild(opt);
+        }
+
+        applySubtitleTrackSelection(mediaEl, defaultIdx);
+      }
+
+      function applySubtitleTrackSelection(mediaEl, selectedIdx) {
+        if (!mediaEl || !mediaEl.textTracks) return;
+        for (var i = 0; i < mediaEl.textTracks.length; i++) {
+          mediaEl.textTracks[i].mode = i === selectedIdx ? "showing" : "disabled";
+        }
+      }
+
+      function getCurrentPlaylistIndex() {
+        var list = state.filtered.length ? state.filtered : state.items;
+        for (var i = 0; i < list.length; i++) {
+          if (list[i].id === state.activeId) return { list: list, index: i };
+        }
+        return { list: list, index: -1 };
+      }
+
+      function playAdjacent(delta) {
+        var pos = getCurrentPlaylistIndex();
+        if (!pos.list.length) return;
+        var nextIdx = pos.index + delta;
+        if (nextIdx >= 0 && nextIdx < pos.list.length) {
+          playItem(pos.list[nextIdx], false);
+        }
+      }
+
+      function playItem(item, forceTranscode) {
+        if (!item) return;
+        state.activeId = item.id;
+        state.transcodeAttempted = Boolean(forceTranscode);
+        playerStage.classList.remove("hidden");
+        playerAlertEl.classList.add("hidden");
+        resumePillEl.classList.add("hidden");
+
+        mediaWrap.textContent = "";
+        var el = document.createElement(item.kind === "video" ? "video" : "audio");
+        el.controls = true;
+        el.autoplay = true;
+        el.preload = "metadata";
+        el.crossOrigin = "anonymous";
+        if (item.kind === "video") {
+          el.setAttribute("playsinline", "");
+        }
+
+        var streamUrl = "/stream?path=" + encodeURIComponent(item.path) + (forceTranscode ? "&transcode=1" : "");
+        el.src = streamUrl;
+        el.playbackRate = Number(speedSelectEl.value) || 1;
+
+        var subs = item.subs || [];
+        if (item.kind === "video" && subs.length) {
+          var preferredIdx = 0;
+          for (var i = 0; i < subs.length; i++) {
+            if (subs[i].lang === "th") {
+              preferredIdx = i;
+              break;
+            }
+          }
+          for (var j = 0; j < subs.length; j++) {
+            var sub = subs[j];
+            var track = document.createElement("track");
+            track.kind = "subtitles";
+            track.label = sub.label || ("Track " + (j + 1));
+            track.srclang = sub.lang || "und";
+            track.src = "/subtitle?path=" + encodeURIComponent(sub.path);
+            if (j === preferredIdx) track.default = true;
+            el.appendChild(track);
+          }
+        }
+
+        mediaWrap.appendChild(el);
+        state.mediaEl = el;
+        nowTitleEl.textContent = item.name || item.title || "";
+        var folderLabel = item.folder && item.folder !== "." ? item.folder : "โฟลเดอร์หลัก";
+        nowMetaEl.textContent = folderLabel + " • " + formatSize(item.size) + (forceTranscode ? " • แปลงสด (FFmpeg)" : "");
+        populateSubtitleSelect(item, el);
+
+        var saved = getSavedProgress(item);
+        el.addEventListener("loadedmetadata", function () {
+          if (saved && saved.time > 5 && (!el.duration || !isFinite(el.duration) || saved.time < el.duration - 10)) {
+            try {
+              el.currentTime = saved.time;
+              resumePillEl.textContent = "เล่นต่อจาก " + formatTime(saved.time);
+              resumePillEl.classList.remove("hidden");
+            } catch (err) {
+              // Ignore seek failure
+            }
+          }
+          var idx = parseInt(subSelectEl.value, 10);
+          applySubtitleTrackSelection(el, isNaN(idx) ? -1 : idx);
+        });
+
+        el.addEventListener("timeupdate", function () {
+          var now = Date.now();
+          if (now - state.lastSavedAt >= 1500) {
+            state.lastSavedAt = now;
+            saveProgress(item, el.currentTime, el.duration);
+          }
+        });
+
+        el.addEventListener("pause", function () {
+          saveProgress(item, el.currentTime, el.duration);
+          renderList();
+        });
+
+        el.addEventListener("ended", function () {
+          clearProgress(item);
+          renderList();
+          if (autoNextChk.checked) {
+            playAdjacent(1);
+          }
+        });
+
+        el.addEventListener("error", function () {
+          if (item.kind === "video" && state.serverInfo.ffmpeg && !state.transcodeAttempted) {
+            playerAlertTextEl.textContent = "เบราว์เซอร์เล่นไฟล์นี้โดยตรงไม่ได้ — กดแปลงสตรีมสดด้วย FFmpeg ได้";
+            transcodeBtn.classList.remove("hidden");
+            playerAlertEl.classList.remove("hidden");
+          } else {
+            playerAlertTextEl.textContent = "เบราว์เซอร์ไม่รองรับรูปแบบไฟล์นี้ แนะนำให้เปิดผ่านแอป HomeStream บน Android";
+            transcodeBtn.classList.add("hidden");
+            playerAlertEl.classList.remove("hidden");
+          }
+        });
+
+        renderList();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+
+      async function loadData() {
+        serverSubEl.textContent = "กำลังโหลดรายการไฟล์...";
+        try {
+          var responses = await Promise.all([fetch("/api/info"), fetch("/api/list")]);
+          var info = responses[0].ok ? await responses[0].json() : {};
+          var list = responses[1].ok ? await responses[1].json() : [];
+          state.serverInfo = info || {};
+          state.items = Array.isArray(list) ? list : [];
+
+          var counts = (info && info.counts) || {};
+          var vCount = typeof counts.video === "number" ? counts.video : 0;
+          var aCount = typeof counts.audio === "number" ? counts.audio : 0;
+          serverSubEl.textContent =
+            (info.name || "HomeStream") + " • วิดีโอ " + vCount + " • เพลง " + aCount;
+
+          updateTabsUi();
+          applyFilters();
+        } catch (err) {
+          serverSubEl.textContent = "เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ";
+        }
+      }
+
+      listEl.addEventListener("click", function (ev) {
+        var row = ev.target.closest(".item[data-id]");
+        if (!row) return;
+        var id = row.getAttribute("data-id");
+        for (var i = 0; i < state.items.length; i++) {
+          if (state.items[i].id === id) {
+            playItem(state.items[i], false);
+            break;
+          }
+        }
+      });
+
+      listEl.addEventListener("keydown", function (ev) {
+        if (ev.key !== "Enter" && ev.key !== " ") return;
+        var row = ev.target.closest(".item[data-id]");
+        if (!row) return;
+        ev.preventDefault();
+        row.click();
+      });
+
+      tabsEl.addEventListener("click", function (ev) {
+        var chip = ev.target.closest(".chip[data-kind]");
+        if (!chip) return;
+        state.kind = chip.getAttribute("data-kind") || "all";
+        updateTabsUi();
+        applyFilters();
+      });
+
+      searchInput.addEventListener("input", function () {
+        state.query = searchInput.value || "";
+        clearSearchBtn.classList.toggle("hidden", !state.query);
+        applyFilters();
+      });
+
+      clearSearchBtn.addEventListener("click", function () {
+        searchInput.value = "";
+        state.query = "";
+        clearSearchBtn.classList.add("hidden");
+        applyFilters();
+      });
+
+      subSelectEl.addEventListener("change", function () {
+        var idx = parseInt(subSelectEl.value, 10);
+        applySubtitleTrackSelection(state.mediaEl, isNaN(idx) ? -1 : idx);
+      });
+
+      speedSelectEl.addEventListener("change", function () {
+        if (state.mediaEl) {
+          state.mediaEl.playbackRate = Number(speedSelectEl.value) || 1;
+        }
+      });
+
+      document.getElementById("skip-back-btn").addEventListener("click", function () {
+        if (state.mediaEl) {
+          state.mediaEl.currentTime = Math.max(0, (state.mediaEl.currentTime || 0) - 10);
+        }
+      });
+
+      document.getElementById("skip-fwd-btn").addEventListener("click", function () {
+        if (state.mediaEl) {
+          var dur = state.mediaEl.duration;
+          var next = (state.mediaEl.currentTime || 0) + 10;
+          state.mediaEl.currentTime = isFinite(dur) ? Math.min(dur, next) : next;
+        }
+      });
+
+      document.getElementById("play-pause-btn").addEventListener("click", function () {
+        if (!state.mediaEl) return;
+        if (state.mediaEl.paused) state.mediaEl.play();
+        else state.mediaEl.pause();
+      });
+
+      document.getElementById("prev-btn").addEventListener("click", function () {
+        playAdjacent(-1);
+      });
+
+      document.getElementById("next-btn").addEventListener("click", function () {
+        playAdjacent(1);
+      });
+
+      transcodeBtn.addEventListener("click", function () {
+        for (var i = 0; i < state.items.length; i++) {
+          if (state.items[i].id === state.activeId) {
+            playItem(state.items[i], true);
+            break;
+          }
+        }
+      });
+
+      refreshBtn.addEventListener("click", loadData);
+
+      // Expose helper for potential browser checks without polluting globals needlessly
+      window.__homestreamEscapeHtml = escapeHtml;
+
+      loadData();
+    })();
+  </script>
+</body>
+</html>

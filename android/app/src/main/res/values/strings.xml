@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HomeStream</string>
+
+    <!-- Top bar & status -->
+    <string name="status_not_connected">ยังไม่ได้เชื่อมต่อ PC</string>
+    <string name="status_connected_fmt">เชื่อมต่อ: %1$s (%2$s)</string>
+    <string name="status_connected_simple_fmt">เชื่อมต่อ: %1$s</string>
+    <string name="cd_refresh">รีเฟรชรายการ</string>
+    <string name="cd_connect_pc">เชื่อมต่อคอมพิวเตอร์</string>
+    <string name="cd_update">อัปเดตแอป</string>
+    <string name="cd_clear_search">ล้างคำค้นหา</string>
+
+    <!-- Search & Tabs -->
+    <string name="search_hint">ค้นหาชื่อหนัง ซีรีส์ หรือเพลง…</string>
+    <string name="tab_video">วิดีโอ</string>
+    <string name="tab_audio">เพลง</string>
+    <string name="tab_all">ทั้งหมด</string>
+
+    <!-- Continue watching -->
+    <string name="continue_watching_label">ดูต่อจากที่ค้างไว้</string>
+    <string name="continue_listening_label">ฟังต่อจากที่ค้างไว้</string>
+    <string name="continue_action">เล่นต่อ</string>
+    <string name="resume_remaining_fmt">เหลือ %1$s</string>
+
+    <!-- Media rows & states -->
+    <string name="badge_cc">CC</string>
+    <string name="empty_not_connected">ยังไม่ได้เชื่อมต่อคอมพิวเตอร์\nกดปุ่มด้านล่างเพื่อค้นหา PC ในบ้าน</string>
+    <string name="empty_no_media">ไม่พบไฟล์หนังหรือเพลงในโฟลเดอร์ที่แชร์</string>
+    <string name="empty_search">ไม่พบรายการที่ตรงกับคำค้นหา</string>
+    <string name="error_connect_prefix">เชื่อมต่อ PC ไม่สำเร็จ</string>
+    <string name="btn_connect_pc">เชื่อมต่อ PC</string>
+    <string name="btn_retry">ลองอีกครั้ง</string>
+
+    <!-- Mini player -->
+    <string name="mini_playing">กำลังเล่นเพลง</string>
+    <string name="mini_paused">หยุดชั่วคราว</string>
+    <string name="cd_play_pause">เล่นหรือหยุดชั่วคราว</string>
+    <string name="cd_prev">ก่อนหน้า</string>
+    <string name="cd_next">ถัดไป</string>
+
+    <!-- Connect PC Dialog -->
+    <string name="dialog_pc_title">เชื่อมต่อคอมพิวเตอร์ที่บ้าน</string>
+    <string name="dialog_pc_desc">เปิดโปรแกรม HomeStream บน PC แล้วกดค้นหาอัตโนมัติ (ต้องอยู่ Wi-Fi เดียวกัน)</string>
+    <string name="btn_discover_pc">ค้นหาคอมในบ้านอัตโนมัติ</string>
+    <string name="discovering_pc">กำลังค้นหาคอมใน Wi-Fi เดียวกัน…</string>
+    <string name="discover_none">ไม่พบ PC ในวง Wi-Fi ลองกรอกเลข IP ด้านล่าง หรือตรวจ Windows Firewall บน PC</string>
+    <string name="discover_found_fmt">พบ %1$d เครื่อง แตะเพื่อเชื่อมต่อ</string>
+    <string name="manual_ip_label">หรือกรอก IP ของ PC เอง</string>
+    <string name="manual_ip_hint">เช่น 192.168.1.10 หรือ 192.168.1.10:8765</string>
+    <string name="btn_connect">เชื่อมต่อ</string>
+    <string name="btn_cancel">ยกเลิก</string>
+    <string name="err_invalid_ip">รูปแบบ IP หรือ URL ไม่ถูกต้อง (ตัวอย่าง: 192.168.1.10:8765)</string>
+    <string name="err_connect_failed_fmt">ติดต่อ PC ไม่ได้ (%1$s)\nตรวจว่าเปิดแชร์บน PC และอยู่ Wi-Fi เดียวกัน</string>
+
+    <!-- Player Controls & Dialogs -->
+    <string name="cd_back">กลับ</string>
+    <string name="cd_lock">ล็อกหน้าจอ</string>
+    <string name="cd_unlock">ปลดล็อกหน้าจอ</string>
+    <string name="unlock_pill">แตะเพื่อปลดล็อก</string>
+    <string name="cd_rotate">หมุนหน้าจอ</string>
+    <string name="cd_resize">ปรับสัดส่วนภาพ</string>
+    <string name="cd_skip_back">-10 วิ</string>
+    <string name="cd_skip_fwd">+10 วิ</string>
+    <string name="btn_tracks_speed">ซับ/เสียง</string>
+    <string name="resize_fit">พอดีจอ</string>
+    <string name="resize_fill">เต็มจอ</string>
+    <string name="resize_zoom">ขยาย</string>
+    <string name="hud_brightness_fmt">ความสว่าง %1$d%%</string>
+    <string name="hud_volume_fmt">เสียง %1$d%%</string>
+    <string name="hud_seek_back">-10 วินาที</string>
+    <string name="hud_seek_fwd">+10 วินาที</string>
+    <string name="msg_retrying_transcode">กำลังลองแปลงสัญญาณจาก PC…</string>
+    <string name="err_playback_title">เล่นไฟล์นี้ไม่ได้</string>
+    <string name="err_playback_msg">ไม่สามารถเล่นไฟล์สื่อได้ กรุณาตรวจสอบการเชื่อมต่อ Wi-Fi หรือเซิร์ฟเวอร์บน PC</string>
+
+    <!-- Tracks & Speed Dialog -->
+    <string name="dialog_tracks_title">ซับไตเติล เสียง และความเร็ว</string>
+    <string name="section_subtitles">ซับไตเติล</string>
+    <string name="section_audio">แทร็กเสียง</string>
+    <string name="section_speed">ความเร็วในการเล่น</string>
+    <string name="sub_off">ปิดซับไตเติล</string>
+    <string name="no_audio_tracks">มีแทร็กเสียงเดียว</string>
+    <string name="btn_close">ปิด</string>
+
+    <!-- Update Dialog & Verification -->
+    <string name="update_banner_fmt">มีเวอร์ชันใหม่ v%1$s แตะเพื่ออัปเดต</string>
+    <string name="dialog_update_title">อัปเดต HomeStream</string>
+    <string name="update_checking">กำลังตรวจสอบเวอร์ชันล่าสุด…</string>
+    <string name="update_up_to_date_fmt">ใช้งานเวอร์ชันล่าสุดแล้ว (v%1$s)</string>
+    <string name="update_available_fmt">พบเวอร์ชันใหม่ v%1$s (ปัจจุบัน v%2$s)</string>
+    <string name="update_check_failed_fmt">ตรวจสอบอัปเดตไม่สำเร็จ: %1$s</string>
+    <string name="update_downloading_fmt">กำลังดาวน์โหลดและตรวจสอบความถูกต้อง… %1$d%%</string>
+    <string name="update_verifying">กำลังตรวจ SHA-256 และลายเซ็นแอป…</string>
+    <string name="update_need_install_perm">ต้องอนุญาตติดตั้งแอปจากแหล่งนี้ก่อน แล้วกดอัปเดตอีกครั้ง</string>
+    <string name="btn_open_settings">เปิดการตั้งค่า</string>
+    <string name="btn_update_now">ดาวน์โหลดและติดตั้ง</string>
+    <string name="btn_later">ไว้ทีหลัง</string>
+</resources>

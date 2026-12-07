@@ -1,0 +1,240 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#55000000">
+
+    <!-- Top Bar -->
+    <LinearLayout
+        android:id="@+id/controlsTopBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:background="#99000000"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="8dp"
+        android:paddingVertical="8dp">
+
+        <ImageButton
+            android:id="@+id/btnBack"
+            android:layout_width="46dp"
+            android:layout_height="46dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/cd_back"
+            android:padding="11dp"
+            android:src="@drawable/ic_back"
+            app:tint="@color/vlc_text_primary" />
+
+        <TextView
+            android:id="@+id/tvPlayerTitle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="@color/vlc_text_primary"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <ImageButton
+            android:id="@+id/btnLock"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/cd_lock"
+            android:padding="10dp"
+            android:src="@drawable/ic_lock"
+            app:tint="@color/vlc_text_primary" />
+
+        <ImageButton
+            android:id="@+id/btnRotate"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/cd_rotate"
+            android:padding="10dp"
+            android:src="@drawable/ic_rotate"
+            app:tint="@color/vlc_text_primary" />
+
+        <ImageButton
+            android:id="@+id/btnResize"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/cd_resize"
+            android:padding="10dp"
+            android:src="@drawable/ic_aspect_ratio"
+            app:tint="@color/vlc_text_primary" />
+    </LinearLayout>
+
+    <!-- Center Transport Controls -->
+    <LinearLayout
+        android:id="@+id/controlsCenterBar"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:gravity="center"
+        android:orientation="horizontal">
+
+        <ImageButton
+            android:id="@+id/btnSkipBack"
+            android:layout_width="58dp"
+            android:layout_height="58dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/cd_skip_back"
+            android:padding="13dp"
+            android:src="@drawable/ic_skip_back_10"
+            app:tint="@color/vlc_text_primary" />
+
+        <ImageButton
+            android:id="@+id/btnPlayPause"
+            android:layout_width="74dp"
+            android:layout_height="74dp"
+            android:layout_marginHorizontal="26dp"
+            android:background="@drawable/bg_play_circle"
+            android:contentDescription="@string/cd_play_pause"
+            android:padding="17dp"
+            android:src="@drawable/ic_play"
+            app:tint="@color/vlc_bg" />
+
+        <ImageButton
+            android:id="@+id/btnSkipFwd"
+            android:layout_width="58dp"
+            android:layout_height="58dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/cd_skip_fwd"
+            android:padding="13dp"
+            android:src="@drawable/ic_skip_fwd_10"
+            app:tint="@color/vlc_text_primary" />
+    </LinearLayout>
+
+    <!-- Bottom Bar -->
+    <LinearLayout
+        android:id="@+id/controlsBottomBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:background="#B3000000"
+        android:orientation="vertical"
+        android:paddingHorizontal="14dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="14dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/exo_position"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minWidth="46dp"
+                android:text="00:00"
+                android:textColor="@color/vlc_text_primary"
+                android:textSize="12.5sp"
+                android:textStyle="bold" />
+
+            <androidx.media3.ui.DefaultTimeBar
+                android:id="@+id/exo_progress"
+                android:layout_width="0dp"
+                android:layout_height="28dp"
+                android:layout_marginHorizontal="8dp"
+                android:layout_weight="1"
+                app:bar_height="4dp"
+                app:buffered_color="#66FFB74D"
+                app:played_color="@color/vlc_orange"
+                app:scrubber_color="@color/vlc_orange"
+                app:scrubber_dragged_size="18dp"
+                app:scrubber_enabled_size="14dp"
+                app:unplayed_color="#4DFFFFFF" />
+
+            <TextView
+                android:id="@+id/exo_duration"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="end"
+                android:minWidth="46dp"
+                android:text="00:00"
+                android:textColor="@color/vlc_text_secondary"
+                android:textSize="12.5sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageButton
+                android:id="@+id/btnPrev"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/cd_prev"
+                android:padding="10dp"
+                android:src="@drawable/ic_prev"
+                app:tint="@color/vlc_text_primary" />
+
+            <ImageButton
+                android:id="@+id/btnNext"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/cd_next"
+                android:padding="10dp"
+                android:src="@drawable/ic_next"
+                app:tint="@color/vlc_text_primary" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/tvResizeBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="10dp"
+                android:text="@string/resize_fit"
+                android:textColor="@color/vlc_text_secondary"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:id="@+id/btnTracksSpeed"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:background="@drawable/bg_badge_orange"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="12dp">
+
+                <ImageView
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_tracks"
+                    app:tint="@color/vlc_orange" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:text="@string/btn_tracks_speed"
+                    android:textColor="@color/vlc_orange_light"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+
+</FrameLayout>

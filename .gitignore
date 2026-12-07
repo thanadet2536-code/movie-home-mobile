@@ -1,0 +1,22 @@
+# Android signing keystores, certificates & secrets (NEVER commit)
+*.jks
+*.p12
+*.keystore
+*.pem
+
+# Android & Gradle local config / build outputs
+local.properties
+android/.gradle/
+android/build/
+android/app/build/
+
+# PC server local config & Python bytecode
+pc/folders.json
+pc/__pycache__/
+__pycache__/
+*.pyc
+
+# OS metadata & release staging
+.DS_Store
+Thumbs.db
+dist/

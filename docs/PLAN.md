@@ -36,9 +36,9 @@
 ## 5. อัปเดตอัตโนมัติผ่าน GitHub
 - Repo: thanadet2536-code/movie-home-mobile (public)
 - ปล่อยเวอร์ชันด้วย tag `vX.Y.Z` → GitHub Actions build APK เซ็น release แล้วแนบใน GitHub Releases พร้อมไฟล์ .sha256
-- กุญแจเซ็นเก็บใน GitHub Secrets เท่านั้น (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) ห้าม commit keystore ลง repo เด็ดขาด สร้างด้วย keytool RSA-4096 PKCS12 บนเครื่องผู้ใช้แล้วใส่ Secrets ผ่าน `gh secret set` จากไฟล์
+- กุญแจเซ็นเก็บใน GitHub Secrets เท่านั้น (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) ห้าม commit keystore ลง repo เด็ดขาด สร้างด้วย keytool RSA-4096 PKCS12 บนเครื่องผู้ใช้แล้วใส่ Secrets ผ่าน `gh secret set` จากไฟล์ (ดูขั้นตอนละเอียดที่ [RELEASE_SETUP.md](RELEASE_SETUP.md))
 - แอปเช็ก Releases ล่าสุดทุก 12 ชม. และเมื่อเปิดแอป ถ้ามีเวอร์ชันใหม่กว่าให้แจ้งเตือน ดาวน์โหลด APK ตรวจ SHA-256 + package name + versionCode สูงกว่าเดิม + ใบรับรองเซ็นตรงกับตัวที่ติดตั้งอยู่ ก่อนเปิดตัวติดตั้ง Android
-- ห้ามปล่อย debug APK ใน Releases และ workflow ต้อง fail ถ้าไม่มี keystore secret (บทเรียนจาก print-me)
+- ห้ามปล่อย debug APK ใน Releases และ workflow ต้อง fail ถ้าไม่มี keystore secret (บทเรียนจาก print-me; ตั้งค่าไว้ที่ `.github/workflows/release-apk.yml`)
 - PC: เช็กเวอร์ชันจาก Releases เช่นเดียวกัน แจ้งเตือนพร้อมลิงก์ดาวน์โหลด (อัปเดตเองอัตโนมัติเป็นขั้นเสริม)
 
 ## 6. เกณฑ์ผ่าน (acceptance)
