@@ -25,14 +25,21 @@ import home_stream_pc as hs  # noqa: E402
 
 class TestHeadlessAndExports(unittest.TestCase):
     def test_required_exports(self) -> None:
-        self.assertEqual(hs.APP_VERSION, "0.1.0")
+        self.assertEqual(hs.APP_VERSION, "0.3.0")
         self.assertIn(".mkv", hs.VIDEO)
         self.assertIn(".mp3", hs.AUDIO)
         self.assertEqual(set(hs.SUB_EXTS), {".srt", ".vtt"})
         for attr in (
             "MediaServer",
             "scan_media",
+            "scan_library",
             "is_allowed_path",
+            "is_allowed_browse_dir",
+            "is_allowed_browse_media_path",
+            "browse_directory",
+            "list_pc_drives",
+            "load_library_config",
+            "save_library_config",
             "srt_to_vtt",
             "decode_subtitle_bytes",
             "natural_sort_key",
@@ -53,7 +60,7 @@ class TestHeadlessAndExports(unittest.TestCase):
             "sys.modules['tkinter'] = None; "
             f"sys.path.insert(0, {repr(_PC_DIR)}); "
             "import home_stream_pc as hs; "
-            "assert hs.APP_VERSION == '0.1.0'; "
+            "assert hs.APP_VERSION == '0.3.0'; "
             "print('OK')"
         )
         proc = subprocess.run(
@@ -364,9 +371,10 @@ class TestHttpEndpoints(unittest.TestCase):
         self.assertEqual(hdrs.get("access-control-allow-origin"), "*")
         info = json.loads(body.decode("utf-8"))
         self.assertEqual(info["name"], "TestBox")
-        self.assertEqual(info["version"], "0.1.0")
+        self.assertEqual(info["version"], hs.APP_VERSION)
         self.assertEqual(info["port"], self.port)
         self.assertEqual(info["folders"], 1)
+        self.assertFalse(info["allow_pc_browse"])
         self.assertEqual(info["counts"], {"video": 2, "audio": 1})
         self.assertIsInstance(info["ffmpeg"], bool)
 
@@ -552,7 +560,7 @@ class TestDiscoveryNetworkingAndUpdates(unittest.TestCase):
                     "service": "homestream",
                     "name": "LanBox",
                     "port": 8765,
-                    "version": "0.1.0",
+                    "version": hs.APP_VERSION,
                 },
             )
         finally:
@@ -640,6 +648,246 @@ class TestDiscoveryNetworkingAndUpdates(unittest.TestCase):
             self.assertEqual(loaded, [os.path.abspath(f) for f in folders])
             leftovers = [f for f in os.listdir(tmpdir) if f.startswith(".folders_")]
             self.assertEqual(leftovers, [])
+
+
+class TestPcBrowseAndLibraryManagement(unittest.TestCase):
+    def _post_json(self, port: int, path: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        raw = json.dumps(body).encode("utf-8")
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request(
+                "POST",
+                path,
+                body=raw,
+                headers={"Content-Type": "application/json", "Content-Length": str(len(raw))},
+            )
+            resp = conn.getresponse()
+            data = json.loads(resp.read().decode("utf-8"))
+            return resp.status, data
+        finally:
+            conn.close()
+
+    def _get_json(self, port: int, path: str) -> tuple[int, object]:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("GET", path)
+            resp = conn.getresponse()
+            data = json.loads(resp.read().decode("utf-8"))
+            return resp.status, data
+        finally:
+            conn.close()
+
+    def test_legacy_config_migration_and_scan_library_exclusions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root_movies = os.path.join(tmpdir, "Movies")
+            sub_keep = os.path.join(root_movies, "Action")
+            sub_hide = os.path.join(root_movies, "Junk_subtitles")
+            sub_hide_nested = os.path.join(sub_hide, "audio_chunks")
+            root_videos = os.path.join(tmpdir, "Videos")
+            for d in (sub_keep, sub_hide_nested, root_videos):
+                os.makedirs(d)
+
+            keep_mp4 = os.path.join(sub_keep, "hero.mp4")
+            hide_mp3 = os.path.join(sub_hide_nested, "chunk1.mp3")
+            vid_mp4 = os.path.join(root_videos, "screen.mp4")
+            for p in (keep_mp4, hide_mp3, vid_mp4):
+                with open(p, "wb") as fh:
+                    fh.write(b"data")
+
+            cfg_path = os.path.join(tmpdir, "folders.json")
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                json.dump([root_movies, root_videos], fh)
+
+            cfg = hs.load_library_config(cfg_path)
+            self.assertEqual(cfg["version"], 2)
+            self.assertTrue(cfg["allow_pc_browse"])
+            self.assertEqual(len(cfg["folders"]), 2)
+            self.assertEqual(hs.load_folders_config(cfg_path), [os.path.abspath(root_movies), os.path.abspath(root_videos)])
+
+            cfg["folders"][0]["excluded"] = [sub_hide]
+            cfg["folders"][1]["enabled"] = False
+            hs.save_library_config(cfg_path, cfg)
+
+            reloaded = hs.load_library_config(cfg_path)
+            self.assertEqual(hs.load_folders_config(cfg_path), [os.path.abspath(root_movies)])
+            scanned = hs.scan_library(reloaded["folders"])
+            self.assertEqual([it["name"] for it in scanned], ["hero.mp4"])
+
+    def test_browse_confined_when_allow_pc_browse_false(self) -> None:
+        from urllib.parse import quote
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            shared = os.path.join(tmpdir, "Shared")
+            sub = os.path.join(shared, "Series")
+            outside = os.path.join(tmpdir, "Outside")
+            os.makedirs(sub)
+            os.makedirs(outside)
+            with open(os.path.join(sub, "ep1.mp4"), "wb") as fh:
+                fh.write(b"v1")
+            outside_mp4 = os.path.join(outside, "private.mp4")
+            with open(outside_mp4, "wb") as fh:
+                fh.write(b"secret")
+
+            srv = hs.MediaServer(
+                roots=[shared],
+                host="127.0.0.1",
+                port=0,
+                allow_pc_browse=False,
+                browse_roots=[tmpdir],
+            )
+            srv.start_background()
+            try:
+                status, home = self._get_json(srv.server_port, "/api/browse")
+                self.assertEqual(status, 200)
+                assert isinstance(home, dict)
+                self.assertEqual(home["mode"], "home")
+                self.assertFalse(home["allow_pc_browse"])
+                self.assertEqual(home["drives"], [])
+                self.assertEqual(len(home["folders"]), 1)
+
+                status, sub_dir = self._get_json(srv.server_port, f"/api/browse?path={quote(sub, safe='')}")
+                self.assertEqual(status, 200)
+                assert isinstance(sub_dir, dict)
+                self.assertEqual([it["name"] for it in sub_dir["items"]], ["ep1.mp4"])
+
+                status, _ = self._get_json(srv.server_port, f"/api/browse?path={quote(outside, safe='')}")
+                self.assertEqual(status, 403)
+
+                traversal = os.path.join(shared, "..", "Outside")
+                status, _ = self._get_json(srv.server_port, f"/api/browse?path={quote(traversal, safe='')}")
+                self.assertEqual(status, 404)
+
+                status, _ = self._post_json(srv.server_port, "/api/folders/add", {"path": outside})
+                self.assertEqual(status, 403)
+            finally:
+                srv.stop()
+
+    def test_browse_and_folder_mutations_when_allow_pc_browse_true(self) -> None:
+        from urllib.parse import quote
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            shared = os.path.join(tmpdir, "Shared")
+            unshared = os.path.join(tmpdir, "UnsharedDriveFolder")
+            nested = os.path.join(unshared, "Sub")
+            os.makedirs(shared)
+            os.makedirs(nested)
+
+            shared_mp4 = os.path.join(shared, "s.mp4")
+            unshared_mkv = os.path.join(nested, "Movie.mkv")
+            unshared_srt = os.path.join(nested, "Movie.th.srt")
+            secret_txt = os.path.join(nested, "notes.txt")
+            for p, data in (
+                (shared_mp4, b"shared"),
+                (unshared_mkv, b"MKVDATA"),
+                (unshared_srt, b"1\n00:00:01,000 --> 00:00:02,000\nHi\n"),
+                (secret_txt, b"secret"),
+            ):
+                with open(p, "wb") as fh:
+                    fh.write(data)
+
+            cfg_path = os.path.join(tmpdir, "folders.json")
+            hs.save_library_config(cfg_path, {"version": 2, "allow_pc_browse": True, "folders": [{"path": shared, "enabled": True, "excluded": []}]})
+            callback_calls: list[int] = []
+
+            srv = hs.MediaServer(
+                folder_entries=[{"path": shared, "enabled": True, "excluded": []}],
+                host="127.0.0.1",
+                port=0,
+                allow_pc_browse=True,
+                config_path=cfg_path,
+                browse_roots=[tmpdir],
+                on_config_changed=lambda: callback_calls.append(1),
+            )
+            srv.start_background()
+            try:
+                status, home = self._get_json(srv.server_port, "/api/browse")
+                self.assertEqual(status, 200)
+                assert isinstance(home, dict)
+                self.assertTrue(home["allow_pc_browse"])
+                self.assertEqual(len(home["drives"]), 1)
+
+                status, dir_data = self._get_json(srv.server_port, f"/api/browse?path={quote(nested, safe='')}")
+                self.assertEqual(status, 200)
+                assert isinstance(dir_data, dict)
+                self.assertFalse(dir_data["isShared"])
+                self.assertEqual(len(dir_data["items"]), 1)
+                self.assertEqual(dir_data["items"][0]["name"], "Movie.mkv")
+                self.assertEqual(len(dir_data["items"][0]["subs"]), 1)
+
+                # Can stream and fetch subtitle for browsed media, but NOT .txt or traversal
+                conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
+                try:
+                    conn.request("GET", f"/stream?path={quote(unshared_mkv, safe='')}")
+                    resp = conn.getresponse()
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(resp.read(), b"MKVDATA")
+
+                    conn.request("GET", f"/stream?path={quote(secret_txt, safe='')}")
+                    resp2 = conn.getresponse()
+                    resp2.read()
+                    self.assertEqual(resp2.status, 404)
+
+                    bad_trav = os.path.join(nested, "..", "Sub", "Movie.mkv")
+                    conn.request("GET", f"/stream?path={quote(bad_trav, safe='')}")
+                    resp3 = conn.getresponse()
+                    resp3.read()
+                    self.assertEqual(resp3.status, 404)
+                finally:
+                    conn.close()
+
+                # Add unshared root, exclude nested, toggle shared off, then remove
+                status, res_add = self._post_json(srv.server_port, "/api/folders/add", {"path": unshared, "enabled": True})
+                self.assertEqual(status, 200)
+                self.assertEqual(len(res_add["folders"]), 2)
+
+                status, _ = self._post_json(
+                    srv.server_port,
+                    "/api/folders/exclude",
+                    {"root": unshared, "path": nested, "excluded": True},
+                )
+                self.assertEqual(status, 200)
+
+                status, _ = self._post_json(
+                    srv.server_port,
+                    "/api/folders/toggle",
+                    {"path": shared, "enabled": False},
+                )
+                self.assertEqual(status, 200)
+
+                status, list_items = self._get_json(srv.server_port, "/api/list")
+                self.assertEqual(status, 200)
+                self.assertEqual(list_items, [])
+
+                status, _ = self._post_json(
+                    srv.server_port,
+                    "/api/folders/exclude",
+                    {"root": unshared, "path": nested, "excluded": False},
+                )
+                self.assertEqual(status, 200)
+                status, list_items = self._get_json(srv.server_port, "/api/list")
+                self.assertEqual(status, 200)
+                assert isinstance(list_items, list)
+                self.assertEqual([it["name"] for it in list_items], ["Movie.mkv"])
+
+                status, res_rm = self._post_json(srv.server_port, "/api/folders/remove", {"path": unshared})
+                self.assertEqual(status, 200)
+                self.assertEqual(len(res_rm["folders"]), 1)
+                self.assertGreaterEqual(len(callback_calls), 4)
+
+                # Config persisted to disk
+                persisted = hs.load_library_config(cfg_path)
+                self.assertEqual(len(persisted["folders"]), 1)
+                self.assertFalse(persisted["folders"][0]["enabled"])
+            finally:
+                srv.stop()
+
+    def test_autostart_cli_flag_accepted(self) -> None:
+        with mock.patch.object(hs, "launch_gui", return_value=0) as gui_mock:
+            rc = hs.main(["--autostart", "--port", "9999"])
+            self.assertEqual(rc, 0)
+            gui_mock.assert_called_once()
+            self.assertTrue(gui_mock.call_args.kwargs.get("autostart"))
+            self.assertEqual(gui_mock.call_args.kwargs.get("port"), 9999)
 
 
 if __name__ == "__main__":

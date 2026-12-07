@@ -32,13 +32,17 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.common.util.concurrent.ListenableFuture
 import io.homestream.app.BuildConfig
 import io.homestream.app.R
+import io.homestream.app.data.BrowseDirEntry
+import io.homestream.app.data.BrowseResponse
 import io.homestream.app.data.LanDiscovery
 import io.homestream.app.data.MediaItem
 import io.homestream.app.data.MediaKind
 import io.homestream.app.data.MediaLibraryCache
+import io.homestream.app.data.PcDriveEntry
 import io.homestream.app.data.PreferencesStore
 import io.homestream.app.data.ReleaseInfo
 import io.homestream.app.data.ServerClient
+import io.homestream.app.data.SharedFolderEntry
 import io.homestream.app.databinding.ActivityMainBinding
 import io.homestream.app.player.AudioPlaybackService
 import io.homestream.app.player.PlayerActivity
@@ -53,12 +57,14 @@ import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
-    private enum class TabFilter { VIDEO, AUDIO, ALL }
+    private enum class TabFilter { VIDEO, AUDIO, ALL, PC_BROWSE }
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var prefs: PreferencesStore
     private lateinit var continueAdapter: ContinueWatchingAdapter
     private lateinit var mediaAdapter: MediaAdapter
+    private lateinit var libraryConcatAdapter: ConcatAdapter
+    private lateinit var pcBrowseAdapter: PcBrowseAdapter
 
     private var isTv: Boolean = false
     private var allItems: List<MediaItem> = emptyList()
@@ -67,6 +73,12 @@ class MainActivity : AppCompatActivity() {
     private var isLoading: Boolean = false
     private var lastLoadError: String? = null
     private var pendingTvFocusOnContent: Boolean = false
+
+    private var browsePath: String? = null
+    private var browseResponse: BrowseResponse? = null
+    private var browseLegacyMode: Boolean = false
+    private var browseError: String? = null
+    private var browseItems: List<MediaItem> = emptyList()
 
     private var availableRelease: ReleaseInfo? = null
     private var pendingInstallApk: File? = null
@@ -95,6 +107,7 @@ class MainActivity : AppCompatActivity() {
 
         setupRecyclerView()
         setupTopBar()
+        setupBrowseHeader()
         setupTvRail()
         setupSearchBar()
         setupBottomTabs()
@@ -124,7 +137,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        renderListAndContinue()
+        if (currentTab == TabFilter.PC_BROWSE) {
+            renderPcBrowse()
+        } else {
+            renderListAndContinue()
+        }
     }
 
     override fun onStop() {
@@ -154,19 +171,40 @@ class MainActivity : AppCompatActivity() {
     private fun setupRecyclerView() {
         continueAdapter = ContinueWatchingAdapter(isTv = isTv) { item -> openMediaItem(item) }
         mediaAdapter = MediaAdapter(isTv = isTv) { item -> openMediaItem(item) }
+        libraryConcatAdapter = ConcatAdapter(continueAdapter, mediaAdapter)
+        pcBrowseAdapter = PcBrowseAdapter(
+            isTv = isTv,
+            onNavigateUp = { parentPath -> navigateBrowseTo(parentPath) },
+            onOpenPath = { targetPath -> navigateBrowseTo(targetPath) },
+            onSharedFolderLongClick = { folder -> showSharedFolderOptionsDialog(folder) },
+            onMediaClick = { item -> openMediaItem(item, browseItems) }
+        )
 
         if (isTv) {
             val grid = GridLayoutManager(this, 2)
             grid.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
                 override fun getSpanSize(position: Int): Int {
-                    return if (continueAdapter.itemCount > 0 && position == 0) 2 else 1
+                    return if (currentTab == TabFilter.PC_BROWSE) {
+                        if (pcBrowseAdapter.isFullSpan(position)) 2 else 1
+                    } else {
+                        if (continueAdapter.itemCount > 0 && position == 0) 2 else 1
+                    }
                 }
             }
             binding.recyclerMedia.layoutManager = grid
         } else {
             binding.recyclerMedia.layoutManager = LinearLayoutManager(this)
         }
-        binding.recyclerMedia.adapter = ConcatAdapter(continueAdapter, mediaAdapter)
+        binding.recyclerMedia.adapter = libraryConcatAdapter
+    }
+
+    private fun setupBrowseHeader() {
+        binding.btnBrowseUp.setOnClickListener { navigateBrowseUp() }
+        if (isTv) {
+            TvMode.applyFocusScale(binding.btnBrowseUp, focusedScale = 1.08f)
+            TvMode.applyFocusScale(binding.btnBrowsePrimaryAction, focusedScale = 1.04f)
+            TvMode.applyFocusScale(binding.btnBrowseSecondaryAction, focusedScale = 1.04f)
+        }
     }
 
     private fun setupTopBar() {
@@ -185,6 +223,7 @@ class MainActivity : AppCompatActivity() {
         binding.railVideo.setOnClickListener { selectTab(TabFilter.VIDEO) }
         binding.railAudio.setOnClickListener { selectTab(TabFilter.AUDIO) }
         binding.railAll.setOnClickListener { selectTab(TabFilter.ALL) }
+        binding.railPcBrowse.setOnClickListener { selectTab(TabFilter.PC_BROWSE) }
         binding.railSearch.setOnClickListener { toggleTvSearchBar() }
         binding.railRefresh.setOnClickListener { handleRefreshAction() }
         binding.railConnectPc.setOnClickListener { showConnectPcDialog(cancelable = true) }
@@ -205,6 +244,10 @@ class MainActivity : AppCompatActivity() {
     private fun handleRefreshAction() {
         if (prefs.getServerUrl().isNullOrBlank()) {
             showConnectPcDialog(cancelable = true)
+        } else if (currentTab == TabFilter.PC_BROWSE) {
+            if (isTv) pendingTvFocusOnContent = true
+            loadPcBrowse(browsePath, isSwipe = false)
+            refreshLibrarySilently()
         } else {
             if (isTv) pendingTvFocusOnContent = true
             loadLibrary(isSwipe = false)
@@ -214,18 +257,38 @@ class MainActivity : AppCompatActivity() {
     private fun selectTab(tab: TabFilter) {
         currentTab = tab
         updateTvRailSelection()
-        renderListAndContinue()
+        if (tab == TabFilter.PC_BROWSE) {
+            if (binding.recyclerMedia.adapter !== pcBrowseAdapter) {
+                binding.recyclerMedia.adapter = pcBrowseAdapter
+            }
+            if (browseResponse == null && !isLoading) {
+                loadPcBrowse(browsePath, isSwipe = false)
+            } else {
+                renderPcBrowse()
+            }
+        } else {
+            binding.layoutBrowseHeader.visibility = View.GONE
+            if (binding.recyclerMedia.adapter !== libraryConcatAdapter) {
+                binding.recyclerMedia.adapter = libraryConcatAdapter
+            }
+            renderListAndContinue()
+        }
     }
 
     private fun updateTvRailSelection() {
         binding.railVideo.isSelected = currentTab == TabFilter.VIDEO
         binding.railAudio.isSelected = currentTab == TabFilter.AUDIO
         binding.railAll.isSelected = currentTab == TabFilter.ALL
+        binding.railPcBrowse.isSelected = currentTab == TabFilter.PC_BROWSE
     }
 
     private fun setupTvBackHandler() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (currentTab == TabFilter.PC_BROWSE && browsePath != null) {
+                    navigateBrowseUp()
+                    return
+                }
                 if (isTv) {
                     if (binding.layoutSearchBar.visibility == View.VISIBLE) {
                         binding.etSearch.setText("")
@@ -250,6 +313,7 @@ class MainActivity : AppCompatActivity() {
             TabFilter.VIDEO -> binding.railVideo
             TabFilter.AUDIO -> binding.railAudio
             TabFilter.ALL -> binding.railAll
+            TabFilter.PC_BROWSE -> binding.railPcBrowse
         }
         target.requestFocus()
     }
@@ -270,7 +334,11 @@ class MainActivity : AppCompatActivity() {
                 searchQuery = s?.toString()?.trim().orEmpty()
                 binding.btnClearSearch.visibility =
                     if (searchQuery.isEmpty()) View.GONE else View.VISIBLE
-                renderListAndContinue()
+                if (currentTab == TabFilter.PC_BROWSE) {
+                    renderPcBrowse()
+                } else {
+                    renderListAndContinue()
+                }
             }
 
             override fun afterTextChanged(s: Editable?) {}
@@ -283,13 +351,13 @@ class MainActivity : AppCompatActivity() {
     private fun setupBottomTabs() {
         binding.bottomNav.selectedItemId = R.id.nav_video
         binding.bottomNav.setOnItemSelectedListener { menuItem ->
-            currentTab = when (menuItem.itemId) {
+            val nextTab = when (menuItem.itemId) {
                 R.id.nav_audio -> TabFilter.AUDIO
                 R.id.nav_all -> TabFilter.ALL
+                R.id.nav_pc_browse -> TabFilter.PC_BROWSE
                 else -> TabFilter.VIDEO
             }
-            updateTvRailSelection()
-            renderListAndContinue()
+            selectTab(nextTab)
             true
         }
     }
@@ -301,6 +369,9 @@ class MainActivity : AppCompatActivity() {
             if (prefs.getServerUrl().isNullOrBlank()) {
                 binding.swipeRefresh.isRefreshing = false
                 showConnectPcDialog(cancelable = true)
+            } else if (currentTab == TabFilter.PC_BROWSE) {
+                loadPcBrowse(browsePath, isSwipe = true)
+                refreshLibrarySilently()
             } else {
                 loadLibrary(isSwipe = true)
             }
@@ -447,7 +518,11 @@ class MainActivity : AppCompatActivity() {
                 isLoading = false
                 binding.progressLoading.visibility = View.GONE
                 binding.swipeRefresh.isRefreshing = false
-                renderListAndContinue()
+                if (currentTab == TabFilter.PC_BROWSE) {
+                    renderPcBrowse()
+                } else {
+                    renderListAndContinue()
+                }
                 maybeFocusFirstTvContent()
             }
         }
@@ -461,9 +536,15 @@ class MainActivity : AppCompatActivity() {
                 binding.btnStateAction.requestFocus()
                 return@post
             }
-            val firstChild = binding.recyclerMedia.getChildAt(0)
-            if (firstChild != null) {
-                firstChild.requestFocus()
+            for (i in 0 until binding.recyclerMedia.childCount) {
+                val child = binding.recyclerMedia.getChildAt(i)
+                if (child != null && child.isFocusable) {
+                    child.requestFocus()
+                    return@post
+                }
+            }
+            if (currentTab == TabFilter.PC_BROWSE && binding.layoutBrowseHeader.visibility == View.VISIBLE) {
+                binding.btnBrowseUp.requestFocus()
             } else {
                 focusSelectedRailTab()
             }
@@ -547,15 +628,425 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun openMediaItem(item: MediaItem) {
+    private fun openMediaItem(item: MediaItem, playlist: List<MediaItem> = allItems) {
         val serverUrl = prefs.getServerUrl()
         if (serverUrl.isNullOrBlank()) {
             showConnectPcDialog(cancelable = true)
             return
         }
         val ffmpeg = prefs.getServerFfmpeg()
-        MediaLibraryCache.update(serverUrl, ffmpeg, allItems)
+        MediaLibraryCache.update(serverUrl, ffmpeg, playlist)
         startActivity(PlayerActivity.createIntent(this, serverUrl, ffmpeg, item))
+    }
+
+    private fun refreshLibrarySilently() {
+        val serverUrl = prefs.getServerUrl() ?: return
+        if (serverUrl.isBlank()) return
+        lifecycleScope.launch {
+            try {
+                val info = try {
+                    ServerClient.fetchInfo(serverUrl)
+                } catch (_: Exception) {
+                    null
+                }
+                if (info != null) {
+                    prefs.setServerName(info.name)
+                    prefs.setServerFfmpeg(info.ffmpeg)
+                    refreshServerHeader()
+                }
+                val fetched = ServerClient.fetchList(serverUrl)
+                allItems = fetched
+                MediaLibraryCache.update(
+                    serverUrl = serverUrl,
+                    ffmpegAvailable = info?.ffmpeg ?: prefs.getServerFfmpeg(),
+                    items = fetched
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun navigateBrowseTo(path: String?) {
+        browsePath = path?.takeIf { it.isNotBlank() }
+        if (isTv) pendingTvFocusOnContent = true
+        loadPcBrowse(browsePath, isSwipe = false)
+    }
+
+    private fun navigateBrowseUp() {
+        val parent = browseResponse?.parent
+        navigateBrowseTo(parent)
+    }
+
+    private fun loadPcBrowse(path: String?, isSwipe: Boolean) {
+        val serverUrl = prefs.getServerUrl()
+        if (serverUrl.isNullOrBlank()) {
+            binding.swipeRefresh.isRefreshing = false
+            renderBrowseState(rowCount = 0)
+            return
+        }
+
+        if (browseLegacyMode && !isSwipe && (path == null || path.startsWith(LEGACY_PREFIX))) {
+            browseResponse = buildLegacyBrowseResponse(path)
+            browseError = null
+            renderPcBrowse()
+            maybeFocusFirstTvContent()
+            return
+        }
+
+        isLoading = true
+        browseError = null
+        if (!isSwipe) {
+            binding.progressLoading.visibility = if (browseResponse == null) View.VISIBLE else View.GONE
+        }
+        renderBrowseState(rowCount = pcBrowseAdapter.itemCount)
+
+        lifecycleScope.launch {
+            try {
+                val resp = ServerClient.fetchBrowse(serverUrl, path)
+                browseLegacyMode = false
+                browseResponse = resp
+                browsePath = if (resp.mode == "dir" && resp.path.isNotBlank()) resp.path else null
+                browseError = null
+            } catch (e: ServerClient.HttpStatusException) {
+                if (e.code == 404 && path.isNullOrBlank()) {
+                    browseLegacyMode = true
+                    browseResponse = buildLegacyBrowseResponse(null)
+                    browseError = null
+                } else {
+                    browseError = e.message ?: "ติดต่อเซิร์ฟเวอร์ไม่ได้"
+                }
+            } catch (e: Exception) {
+                browseError = e.message ?: "ติดต่อเซิร์ฟเวอร์ไม่ได้"
+            } finally {
+                isLoading = false
+                binding.progressLoading.visibility = View.GONE
+                binding.swipeRefresh.isRefreshing = false
+                renderPcBrowse()
+                maybeFocusFirstTvContent()
+            }
+        }
+    }
+
+    private fun buildLegacyBrowseResponse(virtualPath: String?): BrowseResponse {
+        val distinctRoots = allItems.map { it.root }.filter { it.isNotBlank() }.distinct()
+        if (virtualPath == null) {
+            val sharedEntries = distinctRoots.map { root ->
+                val name = root.trimEnd('\\', '/').substringAfterLast('\\').substringAfterLast('/').ifBlank { root }
+                SharedFolderEntry(path = "${LEGACY_ROOT_PREFIX}$root", name = name, enabled = true)
+            }
+            return BrowseResponse(
+                mode = "home",
+                allowPcBrowse = false,
+                path = "",
+                parent = null,
+                isShared = false,
+                isEnabled = false,
+                isExcluded = false,
+                sharedRoot = null,
+                folders = sharedEntries,
+                drives = emptyList(),
+                dirs = emptyList(),
+                items = emptyList()
+            )
+        }
+
+        if (virtualPath.startsWith(LEGACY_ROOT_PREFIX)) {
+            val root = virtualPath.removePrefix(LEGACY_ROOT_PREFIX)
+            val rootItems = allItems.filter { it.root == root }
+            val subFolders = rootItems.map { it.folder }.filter { it.isNotBlank() && it != "." }.distinct()
+            val dirs = subFolders.map { folderRel ->
+                BrowseDirEntry(name = folderRel, path = "${LEGACY_SUB_PREFIX}$root|$folderRel")
+            }
+            val directItems = rootItems.filter { it.folder == "." || it.folder.isBlank() }
+            return BrowseResponse(
+                mode = "dir",
+                allowPcBrowse = false,
+                path = root,
+                parent = null,
+                isShared = true,
+                isEnabled = true,
+                isExcluded = false,
+                sharedRoot = null,
+                folders = emptyList(),
+                drives = emptyList(),
+                dirs = dirs,
+                items = directItems
+            )
+        }
+
+        val payload = virtualPath.removePrefix(LEGACY_SUB_PREFIX)
+        val sep = payload.indexOf('|')
+        val root = if (sep >= 0) payload.substring(0, sep) else payload
+        val rel = if (sep >= 0) payload.substring(sep + 1) else "."
+        val dirItems = allItems.filter { it.root == root && it.folder == rel }
+        return BrowseResponse(
+            mode = "dir",
+            allowPcBrowse = false,
+            path = "$root\\$rel",
+            parent = "${LEGACY_ROOT_PREFIX}$root",
+            isShared = false,
+            isEnabled = false,
+            isExcluded = false,
+            sharedRoot = null,
+            folders = emptyList(),
+            drives = emptyList(),
+            dirs = emptyList(),
+            items = dirItems
+        )
+    }
+
+    private fun renderPcBrowse() {
+        val resp = browseResponse
+        if (resp == null) {
+            binding.layoutBrowseHeader.visibility = View.GONE
+            pcBrowseAdapter.submitList(emptyList())
+            renderBrowseState(rowCount = 0)
+            return
+        }
+
+        val progressMap = prefs.getAllProgress()
+        val queryLower = searchQuery.lowercase()
+        val rows = ArrayList<PcBrowseRow>()
+
+        if (resp.mode == "dir") {
+            binding.layoutBrowseHeader.visibility = View.VISIBLE
+            binding.tvBrowsePath.text = resp.path
+            bindBrowseHeaderActions(resp)
+
+            if (queryLower.isEmpty()) {
+                rows.add(PcBrowseRow.UpRow(resp.parent))
+            }
+
+            val matchingDirs = resp.dirs.filter {
+                queryLower.isEmpty() || it.name.lowercase().contains(queryLower)
+            }
+            if (matchingDirs.isNotEmpty()) {
+                rows.add(PcBrowseRow.SectionHeader("dirs", getString(R.string.browse_section_folders)))
+                matchingDirs.forEach { rows.add(PcBrowseRow.SubDirRow(it)) }
+            }
+
+            val matchingItems = resp.items.filter {
+                queryLower.isEmpty() ||
+                    it.title.lowercase().contains(queryLower) ||
+                    it.name.lowercase().contains(queryLower)
+            }
+            browseItems = matchingItems
+            if (matchingItems.isNotEmpty()) {
+                rows.add(PcBrowseRow.SectionHeader("files", getString(R.string.browse_section_files)))
+                matchingItems.forEach { item ->
+                    rows.add(PcBrowseRow.MediaFileRow(item = item, progress = progressMap[item.progressKey]))
+                }
+            }
+        } else {
+            binding.layoutBrowseHeader.visibility = View.GONE
+            browseItems = emptyList()
+
+            if (browseLegacyMode) {
+                rows.add(PcBrowseRow.NoticeRow("legacy", getString(R.string.browse_legacy_notice)))
+            } else if (!resp.allowPcBrowse) {
+                rows.add(PcBrowseRow.NoticeRow("disabled", getString(R.string.browse_disabled_notice)))
+            }
+
+            val matchingFolders = resp.folders.filter {
+                queryLower.isEmpty() ||
+                    it.name.lowercase().contains(queryLower) ||
+                    it.path.lowercase().contains(queryLower)
+            }
+            rows.add(PcBrowseRow.SectionHeader("shared", getString(R.string.browse_section_shared)))
+            if (matchingFolders.isEmpty() && queryLower.isEmpty()) {
+                rows.add(PcBrowseRow.NoticeRow("empty_shared", getString(R.string.browse_empty_shared)))
+            } else {
+                matchingFolders.forEach { rows.add(PcBrowseRow.SharedFolderRow(it)) }
+            }
+
+            val matchingDrives = resp.drives.filter {
+                queryLower.isEmpty() ||
+                    it.label.lowercase().contains(queryLower) ||
+                    it.path.lowercase().contains(queryLower)
+            }
+            if (resp.allowPcBrowse && matchingDrives.isNotEmpty()) {
+                rows.add(PcBrowseRow.SectionHeader("drives", getString(R.string.browse_section_drives)))
+                matchingDrives.forEach { rows.add(PcBrowseRow.DriveRow(it)) }
+            }
+        }
+
+        pcBrowseAdapter.submitList(rows)
+        val contentCount = rows.count {
+            it !is PcBrowseRow.SectionHeader && it !is PcBrowseRow.NoticeRow && it !is PcBrowseRow.UpRow
+        }
+        renderBrowseState(rowCount = if (resp.mode == "home" && rows.isNotEmpty()) 1 else contentCount)
+    }
+
+    private fun bindBrowseHeaderActions(resp: BrowseResponse) {
+        if (browseLegacyMode) {
+            binding.layoutBrowseActions.visibility = View.GONE
+            binding.btnBrowsePrimaryAction.visibility = View.GONE
+            binding.btnBrowseSecondaryAction.visibility = View.GONE
+            return
+        }
+
+        val primary = binding.btnBrowsePrimaryAction
+        val secondary = binding.btnBrowseSecondaryAction
+        primary.visibility = View.GONE
+        secondary.visibility = View.GONE
+
+        when {
+            resp.isShared -> {
+                primary.visibility = View.VISIBLE
+                primary.setText(if (resp.isEnabled) R.string.browse_action_hide else R.string.browse_action_show)
+                primary.setOnClickListener {
+                    performFolderMutation(
+                        toastRes = if (resp.isEnabled) R.string.browse_toast_hidden else R.string.browse_toast_shown
+                    ) { url ->
+                        ServerClient.toggleFolder(url, resp.path, !resp.isEnabled)
+                    }
+                }
+                secondary.visibility = View.VISIBLE
+                secondary.setText(R.string.browse_action_remove)
+                secondary.setOnClickListener {
+                    val label = resp.path.trimEnd('\\', '/').substringAfterLast('\\').substringAfterLast('/')
+                    confirmRemoveFolder(resp.path, label.ifBlank { resp.path })
+                }
+            }
+            resp.sharedRoot != null -> {
+                primary.visibility = View.VISIBLE
+                primary.setText(if (resp.isExcluded) R.string.browse_action_show else R.string.browse_action_hide)
+                primary.setOnClickListener {
+                    performFolderMutation(
+                        toastRes = if (resp.isExcluded) R.string.browse_toast_shown else R.string.browse_toast_hidden
+                    ) { url ->
+                        ServerClient.setSubfolderExcluded(url, resp.sharedRoot, resp.path, !resp.isExcluded)
+                    }
+                }
+                if (resp.allowPcBrowse) {
+                    secondary.visibility = View.VISIBLE
+                    secondary.setText(R.string.browse_action_add)
+                    secondary.setOnClickListener {
+                        performFolderMutation(toastRes = R.string.browse_toast_added) { url ->
+                            ServerClient.addFolder(url, resp.path, enabled = true)
+                        }
+                    }
+                }
+            }
+            resp.allowPcBrowse -> {
+                primary.visibility = View.VISIBLE
+                primary.setText(R.string.browse_action_add)
+                primary.setOnClickListener {
+                    performFolderMutation(toastRes = R.string.browse_toast_added) { url ->
+                        ServerClient.addFolder(url, resp.path, enabled = true)
+                    }
+                }
+            }
+        }
+
+        binding.layoutBrowseActions.visibility =
+            if (primary.visibility == View.VISIBLE || secondary.visibility == View.VISIBLE) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
+    }
+
+    private fun renderBrowseState(rowCount: Int) {
+        val serverUrl = prefs.getServerUrl()
+        when {
+            isLoading && browseResponse == null -> {
+                binding.layoutState.visibility = View.GONE
+            }
+            serverUrl.isNullOrBlank() -> {
+                binding.layoutState.visibility = View.VISIBLE
+                binding.tvStateMessage.setText(R.string.empty_not_connected)
+                binding.btnStateAction.setText(R.string.btn_connect_pc)
+                binding.btnStateAction.setOnClickListener { showConnectPcDialog(cancelable = true) }
+            }
+            browseError != null && browseResponse == null -> {
+                binding.layoutState.visibility = View.VISIBLE
+                binding.tvStateMessage.text =
+                    "${getString(R.string.error_connect_prefix)}\n($browseError)"
+                binding.btnStateAction.setText(R.string.btn_retry)
+                binding.btnStateAction.setOnClickListener { handleRefreshAction() }
+            }
+            rowCount == 0 -> {
+                binding.layoutState.visibility = View.VISIBLE
+                if (searchQuery.isNotEmpty()) {
+                    binding.tvStateMessage.setText(R.string.empty_search)
+                    binding.btnStateAction.setText(R.string.cd_clear_search)
+                    binding.btnStateAction.setOnClickListener { binding.etSearch.setText("") }
+                } else {
+                    binding.tvStateMessage.setText(R.string.browse_empty_dir)
+                    binding.btnStateAction.setText(R.string.browse_up_label)
+                    binding.btnStateAction.setOnClickListener { navigateBrowseUp() }
+                }
+            }
+            else -> {
+                binding.layoutState.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun performFolderMutation(toastRes: Int, action: suspend (String) -> Unit) {
+        val serverUrl = prefs.getServerUrl() ?: return
+        lifecycleScope.launch {
+            try {
+                action(serverUrl)
+                Toast.makeText(this@MainActivity, toastRes, Toast.LENGTH_SHORT).show()
+                loadPcBrowse(browsePath, isSwipe = true)
+                refreshLibrarySilently()
+            } catch (e: Exception) {
+                Toast.makeText(
+                    this@MainActivity,
+                    getString(R.string.browse_action_failed_fmt, e.message ?: "Error"),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun confirmRemoveFolder(path: String, displayName: String) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.browse_confirm_remove_title)
+            .setMessage(getString(R.string.browse_confirm_remove_msg_fmt, displayName))
+            .setPositiveButton(R.string.browse_action_remove) { _, _ ->
+                performFolderMutation(toastRes = R.string.browse_toast_removed) { url ->
+                    ServerClient.removeFolder(url, path)
+                }
+                if (browsePath == path) {
+                    browsePath = null
+                }
+            }
+            .setNegativeButton(R.string.btn_cancel, null)
+            .show()
+    }
+
+    private fun showSharedFolderOptionsDialog(folder: SharedFolderEntry) {
+        if (browseLegacyMode) {
+            navigateBrowseTo(folder.path)
+            return
+        }
+        val toggleLabel = getString(
+            if (folder.enabled) R.string.browse_action_hide else R.string.browse_action_show
+        )
+        val removeLabel = getString(R.string.browse_action_remove)
+        MaterialAlertDialogBuilder(this)
+            .setTitle(folder.name)
+            .setItems(arrayOf(toggleLabel, removeLabel)) { _, which ->
+                when (which) {
+                    0 -> performFolderMutation(
+                        toastRes = if (folder.enabled) R.string.browse_toast_hidden else R.string.browse_toast_shown
+                    ) { url ->
+                        ServerClient.toggleFolder(url, folder.path, !folder.enabled)
+                    }
+                    1 -> confirmRemoveFolder(folder.path, folder.name)
+                }
+            }
+            .setNegativeButton(R.string.btn_cancel, null)
+            .show()
+    }
+
+    companion object {
+        private const val LEGACY_PREFIX = "legacy:"
+        private const val LEGACY_ROOT_PREFIX = "legacy:root:"
+        private const val LEGACY_SUB_PREFIX = "legacy:sub:"
     }
 
     private fun showConnectPcDialog(cancelable: Boolean) {
@@ -599,9 +1090,15 @@ class MainActivity : AppCompatActivity() {
                     prefs.setServerName(info.name)
                     prefs.setServerFfmpeg(info.ffmpeg)
                     refreshServerHeader()
+                    browsePath = null
+                    browseResponse = null
+                    browseLegacyMode = false
                     dialog.dismiss()
                     if (isTv) pendingTvFocusOnContent = true
                     loadLibrary(isSwipe = false)
+                    if (currentTab == TabFilter.PC_BROWSE) {
+                        loadPcBrowse(null, isSwipe = false)
+                    }
                 } catch (e: Exception) {
                     tvError.text = getString(
                         R.string.err_connect_failed_fmt,

@@ -354,6 +354,42 @@
       border: 1px dashed var(--divider);
       border-radius: var(--radius);
     }
+    .pc-browse-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      background: var(--surface);
+      border: 1px solid var(--divider);
+      border-radius: var(--radius);
+      padding: 10px 12px;
+      margin-bottom: 12px;
+    }
+    .pc-browse-bar.hidden { display: none; }
+    .pc-browse-path {
+      flex: 1;
+      min-width: 180px;
+      font-size: 0.9rem;
+      font-weight: 700;
+      color: var(--text);
+      word-break: break-all;
+    }
+    .pc-browse-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .section-title {
+      font-size: 0.85rem;
+      font-weight: 800;
+      color: var(--orange-light);
+      padding: 8px 4px 2px;
+      letter-spacing: 0.02em;
+    }
+    .tag-dim {
+      background: #2C2C2C;
+      color: var(--text-dim);
+    }
   </style>
 </head>
 <body>
@@ -417,6 +453,13 @@
       <button type="button" class="chip on" data-kind="all">ทั้งหมด</button>
       <button type="button" class="chip" data-kind="video">วิดีโอ</button>
       <button type="button" class="chip" data-kind="audio">เพลง</button>
+      <button type="button" class="chip" data-kind="pc">เลือกจากคอม</button>
+    </div>
+
+    <div class="pc-browse-bar hidden" id="pc-browse-bar">
+      <button type="button" class="ctrl-btn" id="pc-up-btn">← กลับ</button>
+      <div class="pc-browse-path" id="pc-browse-path"></div>
+      <div class="pc-browse-actions" id="pc-browse-actions"></div>
     </div>
 
     <div class="media-list" id="media-list"></div>
@@ -438,6 +481,9 @@
       var state = {
         items: [],
         filtered: [],
+        browseData: null,
+        browsePath: "",
+        browseItems: [],
         kind: "all",
         query: "",
         activeId: null,
@@ -463,6 +509,10 @@
       var searchInput = document.getElementById("search-input");
       var clearSearchBtn = document.getElementById("clear-search-btn");
       var tabsEl = document.getElementById("tabs");
+      var pcBrowseBarEl = document.getElementById("pc-browse-bar");
+      var pcUpBtn = document.getElementById("pc-up-btn");
+      var pcBrowsePathEl = document.getElementById("pc-browse-path");
+      var pcBrowseActionsEl = document.getElementById("pc-browse-actions");
       var listEl = document.getElementById("media-list");
 
       function storageKey(item) {
@@ -556,10 +606,16 @@
           if (k === "all") chip.textContent = "ทั้งหมด (" + allCount + ")";
           else if (k === "video") chip.textContent = "วิดีโอ (" + videoCount + ")";
           else if (k === "audio") chip.textContent = "เพลง (" + audioCount + ")";
+          else if (k === "pc") chip.textContent = "เลือกจากคอม";
         }
       }
 
       function applyFilters() {
+        if (state.kind === "pc") {
+          renderPcBrowse();
+          return;
+        }
+        pcBrowseBarEl.classList.add("hidden");
         var q = state.query.trim().toLowerCase();
         var filtered = [];
         for (var i = 0; i < state.items.length; i++) {
@@ -575,7 +631,336 @@
         renderList();
       }
 
+      function makeMediaRow(item) {
+        var row = document.createElement("div");
+        row.className = "item" + (item.id === state.activeId ? " active" : "");
+        row.setAttribute("data-id", item.id);
+        row.setAttribute("role", "button");
+        row.setAttribute("tabindex", "0");
+
+        var badge = document.createElement("div");
+        badge.className = "item-badge";
+        badge.textContent = item.kind === "video" ? "🎬" : "🎵";
+        row.appendChild(badge);
+
+        var body = document.createElement("div");
+        body.className = "item-body";
+
+        var title = document.createElement("div");
+        title.className = "item-title";
+        title.textContent = item.name || item.title || "";
+        body.appendChild(title);
+
+        var meta = document.createElement("div");
+        meta.className = "item-meta";
+
+        var folderLabel = item.folder && item.folder !== "." ? item.folder : "โฟลเดอร์หลัก";
+        var infoSpan = document.createElement("span");
+        infoSpan.textContent = folderLabel + " • " + formatSize(item.size);
+        meta.appendChild(infoSpan);
+
+        if (item.subs && item.subs.length) {
+          var ccTag = document.createElement("span");
+          ccTag.className = "tag tag-cc";
+          ccTag.textContent = "CC " + item.subs.length;
+          meta.appendChild(ccTag);
+        }
+
+        var saved = getSavedProgress(item);
+        if (saved && saved.time > 5 && (!saved.duration || saved.time < saved.duration * 0.95)) {
+          var resTag = document.createElement("span");
+          resTag.className = "tag tag-resume";
+          resTag.textContent = "ดูต่อ " + formatTime(saved.time);
+          meta.appendChild(resTag);
+
+          if (saved.duration > 0) {
+            var trackBar = document.createElement("div");
+            trackBar.className = "progress-track";
+            var fillBar = document.createElement("div");
+            fillBar.className = "progress-fill";
+            fillBar.style.width = Math.min(100, Math.round((saved.time / saved.duration) * 100)) + "%";
+            trackBar.appendChild(fillBar);
+            row.appendChild(trackBar);
+          }
+        }
+
+        body.appendChild(meta);
+        row.appendChild(body);
+        return row;
+      }
+
+      function makeFolderRow(opts) {
+        var row = document.createElement("div");
+        row.className = "item";
+        row.setAttribute("data-browse-path", opts.path);
+        row.setAttribute("role", "button");
+        row.setAttribute("tabindex", "0");
+
+        var badge = document.createElement("div");
+        badge.className = "item-badge";
+        badge.textContent = opts.icon || "📁";
+        row.appendChild(badge);
+
+        var body = document.createElement("div");
+        body.className = "item-body";
+
+        var title = document.createElement("div");
+        title.className = "item-title";
+        title.textContent = opts.title || "";
+        body.appendChild(title);
+
+        if (opts.subtitle || opts.tag) {
+          var meta = document.createElement("div");
+          meta.className = "item-meta";
+          if (opts.subtitle) {
+            var sub = document.createElement("span");
+            sub.textContent = opts.subtitle;
+            meta.appendChild(sub);
+          }
+          if (opts.tag) {
+            var tag = document.createElement("span");
+            tag.className = "tag " + (opts.tagClass || "");
+            tag.textContent = opts.tag;
+            meta.appendChild(tag);
+          }
+          body.appendChild(meta);
+        }
+
+        row.appendChild(body);
+        return row;
+      }
+
+      async function mutateFolder(endpoint, payload) {
+        try {
+          var resp = await fetch(endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload)
+          });
+          if (!resp.ok) return;
+          await loadData();
+          await loadBrowse(state.browsePath);
+        } catch (err) {
+          // Ignore network errors
+        }
+      }
+
+      function makeActionBtn(label, primary, handler) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "ctrl-btn" + (primary ? " primary" : "");
+        btn.textContent = label;
+        btn.addEventListener("click", handler);
+        return btn;
+      }
+
+      function renderPcBrowse() {
+        var data = state.browseData;
+        if (!data) {
+          pcBrowseBarEl.classList.add("hidden");
+          listEl.textContent = "";
+          var loadingEl = document.createElement("div");
+          loadingEl.className = "empty";
+          loadingEl.textContent = "กำลังโหลดโฟลเดอร์จากคอม...";
+          listEl.appendChild(loadingEl);
+          return;
+        }
+
+        var q = state.query.trim().toLowerCase();
+        var frag = document.createDocumentFragment();
+        listEl.textContent = "";
+
+        if (data.mode === "dir") {
+          pcBrowseBarEl.classList.remove("hidden");
+          pcBrowsePathEl.textContent = data.path || "";
+          pcBrowseActionsEl.textContent = "";
+
+          if (data.isShared) {
+            pcBrowseActionsEl.appendChild(
+              makeActionBtn(
+                data.isEnabled ? "ซ่อนจากแท็บวิดีโอ" : "แสดงในแท็บวิดีโอ",
+                !data.isEnabled,
+                function () {
+                  mutateFolder("/api/folders/toggle", { path: data.path, enabled: !data.isEnabled });
+                }
+              )
+            );
+            pcBrowseActionsEl.appendChild(
+              makeActionBtn("ลบออกจากคลัง", false, function () {
+                mutateFolder("/api/folders/remove", { path: data.path });
+              })
+            );
+          } else if (data.sharedRoot) {
+            pcBrowseActionsEl.appendChild(
+              makeActionBtn(
+                data.isExcluded ? "แสดงในแท็บวิดีโอ" : "ซ่อนจากแท็บวิดีโอ",
+                data.isExcluded,
+                function () {
+                  mutateFolder("/api/folders/exclude", {
+                    root: data.sharedRoot,
+                    path: data.path,
+                    excluded: !data.isExcluded
+                  });
+                }
+              )
+            );
+            if (data.allow_pc_browse) {
+              pcBrowseActionsEl.appendChild(
+                makeActionBtn("+ เพิ่มเป็นโฟลเดอร์หลัก", false, function () {
+                  mutateFolder("/api/folders/add", { path: data.path, enabled: true });
+                })
+              );
+            }
+          } else if (data.allow_pc_browse) {
+            pcBrowseActionsEl.appendChild(
+              makeActionBtn("+ เพิ่มเข้าคลัง", true, function () {
+                mutateFolder("/api/folders/add", { path: data.path, enabled: true });
+              })
+            );
+          }
+
+          var dirs = data.dirs || [];
+          var items = data.items || [];
+          state.browseItems = items;
+
+          var matchedDirs = 0;
+          var matchedItems = 0;
+
+          if (dirs.length) {
+            var dirHeader = document.createElement("div");
+            dirHeader.className = "section-title";
+            dirHeader.textContent = "โฟลเดอร์ย่อย";
+            var addedHeader = false;
+            for (var i = 0; i < dirs.length; i++) {
+              var d = dirs[i];
+              if (q && (d.name || "").toLowerCase().indexOf(q) === -1) continue;
+              if (!addedHeader) {
+                frag.appendChild(dirHeader);
+                addedHeader = true;
+              }
+              matchedDirs++;
+              var tagText = d.isExcluded ? "ซ่อนอยู่" : (d.isShared ? (d.isEnabled ? "ในคลัง" : "ปิดไว้") : "");
+              var tagCls = d.isExcluded ? "tag-dim" : (d.isShared && d.isEnabled ? "tag-cc" : "tag-dim");
+              frag.appendChild(
+                makeFolderRow({
+                  icon: "📁",
+                  title: d.name,
+                  subtitle: d.path,
+                  path: d.path,
+                  tag: tagText,
+                  tagClass: tagCls
+                })
+              );
+            }
+          }
+
+          if (items.length) {
+            var fileHeader = document.createElement("div");
+            fileHeader.className = "section-title";
+            fileHeader.textContent = "ไฟล์วิดีโอ / เพลง";
+            var addedFileHeader = false;
+            for (var j = 0; j < items.length; j++) {
+              var it = items[j];
+              if (q && (it.name || "").toLowerCase().indexOf(q) === -1) continue;
+              if (!addedFileHeader) {
+                frag.appendChild(fileHeader);
+                addedFileHeader = true;
+              }
+              matchedItems++;
+              frag.appendChild(makeMediaRow(it));
+            }
+          }
+
+          if (matchedDirs === 0 && matchedItems === 0) {
+            var emptyDir = document.createElement("div");
+            emptyDir.className = "empty";
+            emptyDir.textContent = q ? "ไม่พบรายการที่ตรงกับคำค้นหา" : "ไม่มีโฟลเดอร์ย่อยหรือไฟล์วิดีโอ/เพลงในโฟลเดอร์นี้";
+            frag.appendChild(emptyDir);
+          }
+
+          listEl.appendChild(frag);
+          return;
+        }
+
+        // Home mode
+        pcBrowseBarEl.classList.add("hidden");
+        state.browseItems = [];
+        var folders = data.folders || [];
+        var drives = data.drives || [];
+
+        var sharedHeader = document.createElement("div");
+        sharedHeader.className = "section-title";
+        sharedHeader.textContent = "โฟลเดอร์ที่เพิ่มไว้บนคอม";
+        frag.appendChild(sharedHeader);
+
+        var shownFolders = 0;
+        for (var fIdx = 0; fIdx < folders.length; fIdx++) {
+          var f = folders[fIdx];
+          if (q && ((f.name || "") + " " + (f.path || "")).toLowerCase().indexOf(q) === -1) continue;
+          shownFolders++;
+          var statusText = f.enabled ? "แสดงในคลัง" : "ปิดไว้ในแท็บวิดีโอ";
+          if (f.excludedCount > 0) statusText += " • ซ่อน " + f.excludedCount + " โฟลเดอร์ย่อย";
+          frag.appendChild(
+            makeFolderRow({
+              icon: "📂",
+              title: f.name || f.path,
+              subtitle: f.path,
+              path: f.path,
+              tag: statusText,
+              tagClass: f.enabled ? "tag-cc" : "tag-dim"
+            })
+          );
+        }
+        if (shownFolders === 0) {
+          var emptyShared = document.createElement("div");
+          emptyShared.className = "empty";
+          emptyShared.textContent = "ยังไม่ได้เพิ่มโฟลเดอร์ — เลือกจากไดรฟ์ด้านล่างแล้วกด '+ เพิ่มเข้าคลัง'";
+          frag.appendChild(emptyShared);
+        }
+
+        if (data.allow_pc_browse && drives.length) {
+          var driveHeader = document.createElement("div");
+          driveHeader.className = "section-title";
+          driveHeader.textContent = "เปิดดูไดรฟ์ในคอมพิวเตอร์";
+          frag.appendChild(driveHeader);
+
+          for (var dIdx = 0; dIdx < drives.length; dIdx++) {
+            var dr = drives[dIdx];
+            if (q && ((dr.label || "") + " " + (dr.path || "")).toLowerCase().indexOf(q) === -1) continue;
+            frag.appendChild(
+              makeFolderRow({
+                icon: "💽",
+                title: dr.label || dr.name || dr.path,
+                subtitle: dr.path,
+                path: dr.path
+              })
+            );
+          }
+        }
+
+        listEl.appendChild(frag);
+      }
+
+      async function loadBrowse(path) {
+        state.browsePath = path || "";
+        var url = "/api/browse" + (state.browsePath ? "?path=" + encodeURIComponent(state.browsePath) : "");
+        try {
+          var resp = await fetch(url);
+          if (!resp.ok) return;
+          state.browseData = await resp.json();
+          if (state.kind === "pc") {
+            renderPcBrowse();
+          }
+        } catch (err) {
+          // Ignore network errors
+        }
+      }
+
       function renderList() {
+        if (state.kind === "pc") {
+          renderPcBrowse();
+          return;
+        }
         listEl.textContent = "";
         if (!state.filtered.length) {
           var empty = document.createElement("div");
@@ -587,62 +972,7 @@
 
         var frag = document.createDocumentFragment();
         for (var i = 0; i < state.filtered.length; i++) {
-          var item = state.filtered[i];
-          var row = document.createElement("div");
-          row.className = "item" + (item.id === state.activeId ? " active" : "");
-          row.setAttribute("data-id", item.id);
-          row.setAttribute("role", "button");
-          row.setAttribute("tabindex", "0");
-
-          var badge = document.createElement("div");
-          badge.className = "item-badge";
-          badge.textContent = item.kind === "video" ? "🎬" : "🎵";
-          row.appendChild(badge);
-
-          var body = document.createElement("div");
-          body.className = "item-body";
-
-          var title = document.createElement("div");
-          title.className = "item-title";
-          title.textContent = item.name || item.title || "";
-          body.appendChild(title);
-
-          var meta = document.createElement("div");
-          meta.className = "item-meta";
-
-          var folderLabel = item.folder && item.folder !== "." ? item.folder : "โฟลเดอร์หลัก";
-          var infoSpan = document.createElement("span");
-          infoSpan.textContent = folderLabel + " • " + formatSize(item.size);
-          meta.appendChild(infoSpan);
-
-          if (item.subs && item.subs.length) {
-            var ccTag = document.createElement("span");
-            ccTag.className = "tag tag-cc";
-            ccTag.textContent = "CC " + item.subs.length;
-            meta.appendChild(ccTag);
-          }
-
-          var saved = getSavedProgress(item);
-          if (saved && saved.time > 5 && (!saved.duration || saved.time < saved.duration * 0.95)) {
-            var resTag = document.createElement("span");
-            resTag.className = "tag tag-resume";
-            resTag.textContent = "ดูต่อ " + formatTime(saved.time);
-            meta.appendChild(resTag);
-
-            if (saved.duration > 0) {
-              var trackBar = document.createElement("div");
-              trackBar.className = "progress-track";
-              var fillBar = document.createElement("div");
-              fillBar.className = "progress-fill";
-              fillBar.style.width = Math.min(100, Math.round((saved.time / saved.duration) * 100)) + "%";
-              trackBar.appendChild(fillBar);
-              row.appendChild(trackBar);
-            }
-          }
-
-          body.appendChild(meta);
-          row.appendChild(body);
-          frag.appendChild(row);
+          frag.appendChild(makeMediaRow(state.filtered[i]));
         }
         listEl.appendChild(frag);
       }
@@ -688,8 +1018,19 @@
         }
       }
 
+      function findItemById(id) {
+        var pool = state.kind === "pc" ? state.browseItems : state.items;
+        for (var i = 0; i < pool.length; i++) {
+          if (pool[i].id === id) return pool[i];
+        }
+        for (var j = 0; j < state.items.length; j++) {
+          if (state.items[j].id === id) return state.items[j];
+        }
+        return null;
+      }
+
       function getCurrentPlaylistIndex() {
-        var list = state.filtered.length ? state.filtered : state.items;
+        var list = state.kind === "pc" ? state.browseItems : (state.filtered.length ? state.filtered : state.items);
         for (var i = 0; i < list.length; i++) {
           if (list[i].id === state.activeId) return { list: list, index: i };
         }
@@ -830,20 +1171,23 @@
       }
 
       listEl.addEventListener("click", function (ev) {
+        var folderRow = ev.target.closest(".item[data-browse-path]");
+        if (folderRow) {
+          var targetPath = folderRow.getAttribute("data-browse-path") || "";
+          loadBrowse(targetPath);
+          return;
+        }
         var row = ev.target.closest(".item[data-id]");
         if (!row) return;
-        var id = row.getAttribute("data-id");
-        for (var i = 0; i < state.items.length; i++) {
-          if (state.items[i].id === id) {
-            playItem(state.items[i], false);
-            break;
-          }
+        var item = findItemById(row.getAttribute("data-id"));
+        if (item) {
+          playItem(item, false);
         }
       });
 
       listEl.addEventListener("keydown", function (ev) {
         if (ev.key !== "Enter" && ev.key !== " ") return;
-        var row = ev.target.closest(".item[data-id]");
+        var row = ev.target.closest(".item");
         if (!row) return;
         ev.preventDefault();
         row.click();
@@ -854,7 +1198,15 @@
         if (!chip) return;
         state.kind = chip.getAttribute("data-kind") || "all";
         updateTabsUi();
+        if (state.kind === "pc") {
+          loadBrowse(state.browsePath);
+        }
         applyFilters();
+      });
+
+      pcUpBtn.addEventListener("click", function () {
+        var parentPath = state.browseData && state.browseData.parent ? state.browseData.parent : "";
+        loadBrowse(parentPath);
       });
 
       searchInput.addEventListener("input", function () {
@@ -910,15 +1262,18 @@
       });
 
       transcodeBtn.addEventListener("click", function () {
-        for (var i = 0; i < state.items.length; i++) {
-          if (state.items[i].id === state.activeId) {
-            playItem(state.items[i], true);
-            break;
-          }
+        var item = findItemById(state.activeId);
+        if (item) {
+          playItem(item, true);
         }
       });
 
-      refreshBtn.addEventListener("click", loadData);
+      refreshBtn.addEventListener("click", function () {
+        loadData();
+        if (state.kind === "pc") {
+          loadBrowse(state.browsePath);
+        }
+      });
 
       // Expose helper for potential browser checks without polluting globals needlessly
       window.__homestreamEscapeHtml = escapeHtml;

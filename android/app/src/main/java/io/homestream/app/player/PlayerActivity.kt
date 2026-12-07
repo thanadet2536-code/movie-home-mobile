@@ -650,14 +650,24 @@ class PlayerActivity : AppCompatActivity() {
 
         if (isAudioMode) {
             val allAudio = cachedItems.filter { it.kind == MediaKind.AUDIO }
-            audioQueue = if (allAudio.isNotEmpty()) allAudio else listOfNotNull(clickedItem)
-            val idx = audioQueue.indexOfFirst { it.progressKey == targetKey }
-            queueIndex = if (idx >= 0) idx else 0
+            val idx = allAudio.indexOfFirst { it.progressKey == targetKey }
+            if (idx >= 0) {
+                audioQueue = allAudio
+                queueIndex = idx
+            } else {
+                audioQueue = listOfNotNull(clickedItem)
+                queueIndex = 0
+            }
         } else {
             val allVideo = cachedItems.filter { it.kind == MediaKind.VIDEO }
-            videoQueue = if (allVideo.isNotEmpty()) allVideo else listOfNotNull(clickedItem)
-            val idx = videoQueue.indexOfFirst { it.progressKey == targetKey }
-            queueIndex = if (idx >= 0) idx else 0
+            val idx = allVideo.indexOfFirst { it.progressKey == targetKey }
+            if (idx >= 0) {
+                videoQueue = allVideo
+                queueIndex = idx
+            } else {
+                videoQueue = listOfNotNull(clickedItem)
+                queueIndex = 0
+            }
         }
     }
 

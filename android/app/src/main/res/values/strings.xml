@@ -16,6 +16,35 @@
     <string name="tab_video">วิดีโอ</string>
     <string name="tab_audio">เพลง</string>
     <string name="tab_all">ทั้งหมด</string>
+    <string name="tab_pc_browse">เลือกจากคอม</string>
+
+    <!-- PC Browse & Folder Management -->
+    <string name="browse_section_shared">โฟลเดอร์ที่เพิ่มไว้บนคอม</string>
+    <string name="browse_section_drives">เปิดดูไดรฟ์ในคอมพิวเตอร์</string>
+    <string name="browse_section_folders">โฟลเดอร์ย่อย</string>
+    <string name="browse_section_files">ไฟล์วิดีโอ / เพลง</string>
+    <string name="browse_up_label">กลับโฟลเดอร์ก่อนหน้า</string>
+    <string name="browse_status_shown">แสดงในคลัง</string>
+    <string name="browse_status_hidden">ซ่อนจากแท็บวิดีโอ</string>
+    <string name="browse_badge_in_library">ในคลัง</string>
+    <string name="browse_badge_excluded">ซ่อนอยู่</string>
+    <string name="browse_action_add">+ เพิ่มเข้าคลัง</string>
+    <string name="browse_action_hide">ซ่อนจากแท็บวิดีโอ</string>
+    <string name="browse_action_show">แสดงในแท็บวิดีโอ</string>
+    <string name="browse_action_remove">ลบออกจากคลัง</string>
+    <string name="browse_disabled_notice">ปิดการเปิดดูไดรฟ์ไว้ (เปิดได้ในโปรแกรม HomeStream PC บนคอม)</string>
+    <string name="browse_legacy_notice">PC ยังเป็นเวอร์ชันเก่า — แสดงแยกตามโฟลเดอร์ที่มีอยู่ (อัปเดต HomeStream PC v0.3.0 เพื่อเปิดดูไดรฟ์และจัดการโฟลเดอร์)</string>
+    <string name="browse_empty_dir">ไม่มีโฟลเดอร์ย่อยหรือไฟล์วิดีโอ/เพลงในโฟลเดอร์นี้</string>
+    <string name="browse_empty_shared">ยังไม่ได้เพิ่มโฟลเดอร์ — เลือกจากไดรฟ์ด้านล่างแล้วกด "+ เพิ่มเข้าคลัง"</string>
+    <string name="browse_confirm_remove_title">ลบโฟลเดอร์ออกจากคลัง?</string>
+    <string name="browse_confirm_remove_msg_fmt">เอา "%1$s" ออกจากรายการแชร์บน PC หรือไม่?\n(ไม่ลบไฟล์จริงในคอม)</string>
+    <string name="browse_toast_added">เพิ่มโฟลเดอร์เข้าคลังบน PC แล้ว</string>
+    <string name="browse_toast_removed">ลบโฟลเดอร์ออกจากคลังแล้ว</string>
+    <string name="browse_toast_hidden">ซ่อนจากแท็บวิดีโอแล้ว</string>
+    <string name="browse_toast_shown">เปิดแสดงในแท็บวิดีโอแล้ว</string>
+    <string name="browse_excluded_count_fmt">ซ่อน %1$d โฟลเดอร์ย่อย</string>
+    <string name="browse_root_home">เลือกจากคอม</string>
+    <string name="browse_action_failed_fmt">ทำรายการไม่สำเร็จ: %1$s</string>
 
     <!-- Continue watching -->
     <string name="continue_watching_label">ดูต่อจากที่ค้างไว้</string>

@@ -85,6 +85,11 @@ object ServerClient {
 
     fun buildListUrl(baseUrl: String): String = "${baseUrl.trimEnd('/')}/api/list"
 
+    fun buildBrowseUrl(baseUrl: String, path: String? = null): String {
+        val base = "${baseUrl.trimEnd('/')}/api/browse"
+        return if (path.isNullOrBlank()) base else "$base?path=${encodeQueryParam(path)}"
+    }
+
     fun buildStreamUrl(baseUrl: String, mediaPath: String, transcode: Boolean = false): String {
         val encoded = encodeQueryParam(mediaPath)
         val suffix = if (transcode) "&transcode=1" else ""
@@ -110,7 +115,8 @@ object ServerClient {
             folders = obj.optInt("folders", 0),
             videoCount = counts?.optInt("video", 0) ?: 0,
             audioCount = counts?.optInt("audio", 0) ?: 0,
-            ffmpeg = obj.optBoolean("ffmpeg", false)
+            ffmpeg = obj.optBoolean("ffmpeg", false),
+            allowPcBrowse = obj.optBoolean("allow_pc_browse", false)
         )
     }
 
@@ -131,6 +137,16 @@ object ServerClient {
         return result
     }
 
+    fun parseBrowseJson(jsonString: String): BrowseResponse {
+        val parsed = BrowseResponse.fromJson(JSONObject(jsonString))
+        val normalizedItems = parsed.items.map { item ->
+            if (item.id.isBlank()) item.copy(id = sha1Hex(item.path)) else item
+        }
+        return parsed.copy(items = normalizedItems)
+    }
+
+    class HttpStatusException(val code: Int, message: String) : IOException(message)
+
     suspend fun fetchInfo(baseUrl: String): ServerInfo = withContext(Dispatchers.IO) {
         val body = httpGet(buildInfoUrl(baseUrl))
         parseInfoJson(body)
@@ -139,6 +155,48 @@ object ServerClient {
     suspend fun fetchList(baseUrl: String): List<MediaItem> = withContext(Dispatchers.IO) {
         val body = httpGet(buildListUrl(baseUrl))
         parseListJson(body)
+    }
+
+    suspend fun fetchBrowse(baseUrl: String, path: String? = null): BrowseResponse = withContext(Dispatchers.IO) {
+        val body = httpGet(buildBrowseUrl(baseUrl, path))
+        parseBrowseJson(body)
+    }
+
+    suspend fun addFolder(baseUrl: String, path: String, enabled: Boolean = true): Unit = withContext(Dispatchers.IO) {
+        val payload = JSONObject().apply {
+            put("path", path)
+            put("enabled", enabled)
+        }
+        httpPostJson("${baseUrl.trimEnd('/')}/api/folders/add", payload)
+    }
+
+    suspend fun removeFolder(baseUrl: String, path: String): Unit = withContext(Dispatchers.IO) {
+        val payload = JSONObject().apply {
+            put("path", path)
+        }
+        httpPostJson("${baseUrl.trimEnd('/')}/api/folders/remove", payload)
+    }
+
+    suspend fun toggleFolder(baseUrl: String, path: String, enabled: Boolean): Unit = withContext(Dispatchers.IO) {
+        val payload = JSONObject().apply {
+            put("path", path)
+            put("enabled", enabled)
+        }
+        httpPostJson("${baseUrl.trimEnd('/')}/api/folders/toggle", payload)
+    }
+
+    suspend fun setSubfolderExcluded(
+        baseUrl: String,
+        rootPath: String,
+        subPath: String,
+        excluded: Boolean
+    ): Unit = withContext(Dispatchers.IO) {
+        val payload = JSONObject().apply {
+            put("root", rootPath)
+            put("path", subPath)
+            put("excluded", excluded)
+        }
+        httpPostJson("${baseUrl.trimEnd('/')}/api/folders/exclude", payload)
     }
 
     private fun httpGet(urlString: String): String {
@@ -151,7 +209,30 @@ object ServerClient {
         return try {
             val code = conn.responseCode
             if (code !in 200..299) {
-                throw IOException("HTTP $code")
+                throw HttpStatusException(code, "HTTP $code")
+            }
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun httpPostJson(urlString: String, body: JSONObject): String {
+        val bytes = body.toString().toByteArray(Charsets.UTF_8)
+        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            setFixedLengthStreamingMode(bytes.size)
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
+        return try {
+            conn.outputStream.use { it.write(bytes) }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw HttpStatusException(code, "HTTP $code")
             }
             conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } finally {

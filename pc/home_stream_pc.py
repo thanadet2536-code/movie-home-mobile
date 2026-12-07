@@ -8,6 +8,7 @@ Can be imported cleanly in headless/CI environments without tkinter or DISPLAY.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import hashlib
 import json
 import mimetypes
@@ -26,7 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Iterable
 from urllib.parse import parse_qs, urlparse
 
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.3.0"
 GITHUB_REPO = "thanadet2536-code/movie-home-mobile"
 DEFAULT_HTTP_PORT = 8765
 DEFAULT_DISCOVERY_PORT = 8766
@@ -95,6 +96,31 @@ _LANG_MAP = {
 }
 _NON_LANG_TAGS = frozenset({"cc", "sdh", "hi", "forced", "full", "default", "sub", "subs", "hd", "sd"})
 _STREAM_CHUNK_SIZE = 262144
+_MAX_POST_BYTES = 65536
+_WINDOWS_HIDDEN_DIRS = frozenset(
+    {
+        "$recycle.bin",
+        "system volume information",
+        "recovery",
+        "config.msi",
+        "$windows.~bt",
+        "$windows.~ws",
+        "msocache",
+        "perflogs",
+    }
+)
+
+
+def normalize_dir_path(path: str) -> str:
+    """Normalize a directory path, preserving Windows drive roots like 'E:\\'."""
+    cleaned = path.strip()
+    if os.name == "nt" and re.match(r"^[A-Za-z]:$", cleaned):
+        cleaned = f"{cleaned}\\"
+    return os.path.abspath(cleaned)
+
+
+def _has_parent_traversal(path: str) -> bool:
+    return ".." in re.split(r"[\\/]+", path)
 
 
 def natural_sort_key(text: str) -> tuple[list[tuple[int, Any]], str]:
@@ -164,6 +190,74 @@ def is_allowed_path(
         except (OSError, ValueError, TypeError):
             continue
     return False
+
+
+def _is_under_any_root(target_real: str, roots: Iterable[str]) -> bool:
+    for root in roots:
+        if not root or not isinstance(root, str) or "\x00" in root:
+            continue
+        try:
+            root_real = os.path.normcase(os.path.realpath(normalize_dir_path(root)))
+            if not os.path.isdir(root_real):
+                continue
+            if os.path.commonpath([root_real, target_real]) == root_real:
+                return True
+        except (OSError, ValueError, TypeError):
+            continue
+    return False
+
+
+def is_allowed_browse_media_path(
+    path: str,
+    allowed_exts: set[str] | frozenset[str],
+    browse_roots: Iterable[str] | None = None,
+) -> bool:
+    """Validate that path is an existing media/subtitle file without traversal and within optional browse_roots."""
+    if not path or not isinstance(path, str) or "\x00" in path or _has_parent_traversal(path):
+        return False
+    try:
+        target_real = os.path.normcase(os.path.realpath(path))
+    except (OSError, ValueError, TypeError):
+        return False
+
+    if not os.path.isfile(target_real):
+        return False
+
+    raw_ext = os.path.splitext(path)[1].lower()
+    real_ext = os.path.splitext(target_real)[1].lower()
+    if raw_ext not in allowed_exts or real_ext not in allowed_exts:
+        return False
+
+    if browse_roots is not None:
+        return _is_under_any_root(target_real, browse_roots)
+    return True
+
+
+def is_allowed_browse_dir(
+    path: str,
+    configured_roots: Iterable[str],
+    allow_pc_browse: bool,
+    browse_roots: Iterable[str] | None = None,
+) -> bool:
+    """Validate that a directory path is safe to browse under current server policy."""
+    if not path or not isinstance(path, str) or "\x00" in path or _has_parent_traversal(path):
+        return False
+    try:
+        norm = normalize_dir_path(path)
+        target_real = os.path.normcase(os.path.realpath(norm))
+    except (OSError, ValueError, TypeError):
+        return False
+
+    if not os.path.isdir(target_real):
+        return False
+
+    if browse_roots is not None and not _is_under_any_root(target_real, browse_roots):
+        return False
+
+    if allow_pc_browse:
+        return True
+
+    return _is_under_any_root(target_real, configured_roots)
 
 
 def decode_subtitle_bytes(raw: bytes) -> str:
@@ -268,22 +362,39 @@ def _match_subtitles(
     return [entry for _, entry in matched]
 
 
-def scan_media(roots: Iterable[str]) -> list[dict[str, Any]]:
+def scan_media(roots: Iterable[str], excluded: Iterable[str] | None = None) -> list[dict[str, Any]]:
     """Recursively scan roots for supported video/audio files and matching subtitles."""
     media_exts = VIDEO | AUDIO
     items: list[dict[str, Any]] = []
     seen_real_paths: set[str] = set()
+    excluded_real: set[str] = set()
+    for ex in excluded or ():
+        if isinstance(ex, str) and ex.strip():
+            try:
+                excluded_real.add(os.path.normcase(os.path.realpath(normalize_dir_path(ex))))
+            except (OSError, ValueError, TypeError):
+                continue
 
     for root in roots:
         if not root or not isinstance(root, str):
             continue
-        root_abs = os.path.abspath(root)
+        root_abs = normalize_dir_path(root)
         root_real = os.path.normcase(os.path.realpath(root_abs))
-        if not os.path.isdir(root_real):
+        if not os.path.isdir(root_real) or root_real in excluded_real:
             continue
 
         for dp, dirnames, filenames in os.walk(root_abs, followlinks=False):
-            dirnames.sort(key=natural_sort_key)
+            dp_real = os.path.normcase(os.path.realpath(dp))
+            if dp_real in excluded_real:
+                dirnames[:] = []
+                continue
+
+            filtered_dirs: list[str] = []
+            for d in sorted(dirnames, key=natural_sort_key):
+                sub_real = os.path.normcase(os.path.realpath(os.path.join(dp, d)))
+                if sub_real not in excluded_real:
+                    filtered_dirs.append(d)
+            dirnames[:] = filtered_dirs
 
             media_files: list[tuple[str, str, str]] = []
             dir_subs: list[tuple[str, str, str]] = []
@@ -335,6 +446,301 @@ def scan_media(roots: Iterable[str]) -> list[dict[str, Any]]:
 
     items.sort(key=lambda item: (natural_sort_key(item["name"]), item["path"].casefold()))
     return items
+
+
+def scan_library(folder_entries: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Scan enabled folder entries while honoring each entry's excluded subfolder list."""
+    items: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for entry in folder_entries:
+        if not isinstance(entry, dict) or not entry.get("enabled", True):
+            continue
+        root_path = entry.get("path")
+        if not isinstance(root_path, str) or not root_path.strip():
+            continue
+        excluded = entry.get("excluded") if isinstance(entry.get("excluded"), list) else []
+        for item in scan_media([root_path], excluded=excluded):
+            if item["id"] in seen_ids:
+                continue
+            seen_ids.add(item["id"])
+            items.append(item)
+
+    items.sort(key=lambda item: (natural_sort_key(item["name"]), item["path"].casefold()))
+    return items
+
+
+def list_pc_drives(browse_roots: Iterable[str] | None = None) -> list[dict[str, str]]:
+    """List browsable drives (or explicit browse_roots when scoped for tests)."""
+    if browse_roots is not None:
+        result: list[dict[str, str]] = []
+        for r in browse_roots:
+            if not isinstance(r, str) or not r.strip():
+                continue
+            norm = normalize_dir_path(r)
+            if os.path.isdir(norm):
+                name = os.path.basename(norm.rstrip("\\/")) or norm
+                result.append({"name": name, "path": norm, "label": norm})
+        return result
+
+    if os.name == "nt":
+        drives: list[dict[str, str]] = []
+        try:
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            mask = kernel32.GetLogicalDrives()
+        except Exception:
+            mask = 0
+
+        for idx in range(26):
+            if not (mask & (1 << idx)):
+                continue
+            letter = chr(ord("A") + idx)
+            drive_path = f"{letter}:\\"
+            try:
+                dtype = int(kernel32.GetDriveTypeW(drive_path))
+            except Exception:
+                dtype = 0
+            # Include REMOVABLE(2), FIXED(3), REMOTE(4), RAMDISK(6); skip CDROM(5) to avoid empty-tray dialogs
+            if dtype not in (2, 3, 4, 6):
+                continue
+            try:
+                if not os.path.isdir(drive_path):
+                    continue
+            except OSError:
+                continue
+
+            vol_name = ""
+            try:
+                vol_buf = ctypes.create_unicode_buffer(261)
+                ok = kernel32.GetVolumeInformationW(
+                    drive_path,
+                    vol_buf,
+                    len(vol_buf),
+                    None,
+                    None,
+                    None,
+                    None,
+                    0,
+                )
+                if ok:
+                    vol_name = vol_buf.value.strip()
+            except Exception:
+                vol_name = ""
+
+            label = f"ไดรฟ์ {letter}: ({vol_name})" if vol_name else f"ไดรฟ์ {letter}:"
+            drives.append({"name": f"{letter}:", "path": drive_path, "label": label})
+
+        if drives:
+            return drives
+
+    return [{"name": "/", "path": "/", "label": "Root (/)"}]
+
+
+def _build_folder_status_payload(folder_entries: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    payload: list[dict[str, Any]] = []
+    for entry in folder_entries:
+        if not isinstance(entry, dict):
+            continue
+        raw_path = entry.get("path")
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            continue
+        norm = normalize_dir_path(raw_path)
+        excl_list = [
+            normalize_dir_path(e)
+            for e in (entry.get("excluded") or [])
+            if isinstance(e, str) and e.strip()
+        ]
+        name = os.path.basename(norm.rstrip("\\/")) or norm
+        try:
+            exists = os.path.isdir(norm)
+        except OSError:
+            exists = False
+        payload.append(
+            {
+                "path": norm,
+                "name": name,
+                "enabled": bool(entry.get("enabled", True)),
+                "exists": exists,
+                "excluded": excl_list,
+                "excludedCount": len(excl_list),
+            }
+        )
+    return payload
+
+
+def _inspect_dir_against_library(
+    dir_abs: str,
+    folder_entries: list[dict[str, Any]],
+) -> tuple[bool, bool, bool, str | None]:
+    """Return (is_shared, is_enabled, is_excluded, shared_root_path) for dir_abs."""
+    try:
+        dir_real = os.path.normcase(os.path.realpath(dir_abs))
+    except (OSError, ValueError, TypeError):
+        return (False, False, False, None)
+
+    exact_entry: dict[str, Any] | None = None
+    ancestors: list[tuple[int, dict[str, Any]]] = []
+    for entry in folder_entries:
+        root_raw = entry.get("path")
+        if not isinstance(root_raw, str) or not root_raw.strip():
+            continue
+        try:
+            root_abs = normalize_dir_path(root_raw)
+            root_real = os.path.normcase(os.path.realpath(root_abs))
+            if root_real == dir_real:
+                exact_entry = entry
+            elif os.path.commonpath([root_real, dir_real]) == root_real:
+                ancestors.append((len(root_real), entry))
+        except (OSError, ValueError, TypeError):
+            continue
+
+    is_shared = exact_entry is not None
+    is_enabled = bool(exact_entry.get("enabled", True)) if exact_entry is not None else False
+
+    shared_root: str | None = None
+    is_excluded = False
+    if ancestors:
+        ancestors.sort(key=lambda pair: pair[0], reverse=True)
+        deepest_root = ancestors[0][1]
+        shared_root = normalize_dir_path(deepest_root["path"])
+        for _, anc_entry in ancestors:
+            for ex in anc_entry.get("excluded") or []:
+                if not isinstance(ex, str) or not ex.strip():
+                    continue
+                try:
+                    ex_real = os.path.normcase(os.path.realpath(normalize_dir_path(ex)))
+                    if os.path.commonpath([ex_real, dir_real]) == ex_real:
+                        is_excluded = True
+                        break
+                except (OSError, ValueError, TypeError):
+                    continue
+            if is_excluded:
+                break
+
+    return (is_shared, is_enabled, is_excluded, shared_root)
+
+
+def browse_directory(
+    dir_path: str,
+    folder_entries: list[dict[str, Any]],
+    allow_pc_browse: bool,
+    browse_roots: Iterable[str] | None = None,
+) -> dict[str, Any]:
+    """List immediate subdirectories and media files in dir_path (non-recursive)."""
+    dir_abs = normalize_dir_path(dir_path)
+    dir_real = os.path.normcase(os.path.realpath(dir_abs))
+
+    is_shared, is_enabled, is_excluded, shared_root = _inspect_dir_against_library(dir_abs, folder_entries)
+
+    parent: str | None
+    raw_parent = os.path.dirname(dir_abs)
+    try:
+        parent_real = os.path.normcase(os.path.realpath(raw_parent))
+    except (OSError, ValueError, TypeError):
+        parent_real = dir_real
+
+    at_fs_root = parent_real == dir_real
+    at_browse_boundary = False
+    if browse_roots is not None:
+        for br in browse_roots:
+            try:
+                if os.path.normcase(os.path.realpath(normalize_dir_path(br))) == dir_real:
+                    at_browse_boundary = True
+                    break
+            except (OSError, ValueError, TypeError):
+                continue
+
+    at_configured_boundary = False
+    if not allow_pc_browse and shared_root is None:
+        at_configured_boundary = True
+
+    if at_fs_root or at_browse_boundary or at_configured_boundary:
+        parent = None
+    else:
+        parent = normalize_dir_path(raw_parent)
+
+    dirs: list[dict[str, Any]] = []
+    media_files: list[tuple[str, str, str]] = []
+    dir_subs: list[tuple[str, str, str]] = []
+    media_stems_folded: set[str] = set()
+    media_exts = VIDEO | AUDIO
+
+    with os.scandir(dir_abs) as scanner:
+        for entry in scanner:
+            name = entry.name
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if name.lower() in _WINDOWS_HIDDEN_DIRS:
+                        continue
+                    sub_abs = normalize_dir_path(entry.path)
+                    sub_shared, sub_enabled, sub_excluded, _ = _inspect_dir_against_library(sub_abs, folder_entries)
+                    dirs.append(
+                        {
+                            "name": name,
+                            "path": sub_abs,
+                            "isShared": sub_shared,
+                            "isEnabled": sub_enabled,
+                            "isExcluded": sub_excluded,
+                        }
+                    )
+                elif entry.is_file(follow_symlinks=False):
+                    ext = os.path.splitext(name)[1].lower()
+                    full_path = os.path.abspath(entry.path)
+                    if ext in media_exts:
+                        media_files.append((name, full_path, ext))
+                        media_stems_folded.add(os.path.splitext(name)[0].casefold())
+                    elif ext in SUB_EXTS:
+                        dir_subs.append((name, full_path, ext))
+            except OSError:
+                continue
+
+    dirs.sort(key=lambda d: (natural_sort_key(d["name"]), d["path"].casefold()))
+
+    items: list[dict[str, Any]] = []
+    folder_display = os.path.basename(dir_abs.rstrip("\\/")) or dir_abs
+    item_root = shared_root or dir_abs
+
+    for fn, full_path, ext in media_files:
+        try:
+            norm_real = os.path.normcase(os.path.realpath(full_path))
+            stat_res = os.stat(norm_real)
+        except OSError:
+            continue
+        stem = os.path.splitext(fn)[0]
+        other_stems = media_stems_folded - {stem.casefold()}
+        subs = _match_subtitles(fn, dir_subs, other_stems)
+        item_id = hashlib.sha1(norm_real.encode("utf-8")).hexdigest()
+        items.append(
+            {
+                "id": item_id,
+                "name": fn,
+                "title": stem,
+                "path": full_path,
+                "kind": "video" if ext in VIDEO else "audio",
+                "ext": ext,
+                "size": int(stat_res.st_size),
+                "mtime": int(stat_res.st_mtime),
+                "folder": folder_display,
+                "root": item_root,
+                "subs": subs,
+            }
+        )
+
+    items.sort(key=lambda item: (natural_sort_key(item["name"]), item["path"].casefold()))
+
+    return {
+        "mode": "dir",
+        "allow_pc_browse": allow_pc_browse,
+        "path": dir_abs,
+        "parent": parent,
+        "isShared": is_shared,
+        "isEnabled": is_enabled,
+        "isExcluded": is_excluded,
+        "sharedRoot": shared_root,
+        "folders": _build_folder_status_payload(folder_entries),
+        "drives": [],
+        "dirs": dirs,
+        "items": items,
+    }
 
 
 def _is_valid_ipv4(ip: str) -> bool:
@@ -462,34 +868,96 @@ def check_github_update(
     return None
 
 
-def load_folders_config(cfg_path: str = DEFAULT_CONFIG_PATH) -> list[str]:
-    """Load saved shared folder list safely."""
+def _normalize_folder_entries(raw_entries: Iterable[Any]) -> list[dict[str, Any]]:
+    """Normalize folder config entries while deduplicating by case-normalized path."""
+    result: list[dict[str, Any]] = []
+    seen_roots: set[str] = set()
+    for raw in raw_entries:
+        if isinstance(raw, str):
+            raw_path = raw
+            enabled = True
+            raw_excluded: list[Any] = []
+        elif isinstance(raw, dict):
+            raw_path = raw.get("path")
+            enabled = bool(raw.get("enabled", True))
+            raw_excluded = raw.get("excluded") if isinstance(raw.get("excluded"), list) else []
+        else:
+            continue
+
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            continue
+        norm_path = normalize_dir_path(raw_path)
+        key = os.path.normcase(norm_path)
+        if key in seen_roots:
+            continue
+        seen_roots.add(key)
+
+        excluded: list[str] = []
+        seen_excl: set[str] = set()
+        for ex in raw_excluded:
+            if not isinstance(ex, str) or not ex.strip():
+                continue
+            ex_abs = normalize_dir_path(ex)
+            ex_key = os.path.normcase(ex_abs)
+            if ex_key not in seen_excl:
+                seen_excl.add(ex_key)
+                excluded.append(ex_abs)
+
+        result.append(
+            {
+                "path": norm_path,
+                "enabled": enabled,
+                "excluded": excluded,
+            }
+        )
+    return result
+
+
+def load_library_config(cfg_path: str = DEFAULT_CONFIG_PATH) -> dict[str, Any]:
+    """Load folders.json (supporting both legacy list[str] and v2 dict schema)."""
+    default_cfg: dict[str, Any] = {
+        "version": 2,
+        "allow_pc_browse": True,
+        "folders": [],
+    }
     if not os.path.isfile(cfg_path):
-        return []
+        return default_cfg
     try:
         with open(cfg_path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
-        if not isinstance(data, list):
-            return []
-        result: list[str] = []
-        seen: set[str] = set()
-        for entry in data:
-            if isinstance(entry, str) and entry.strip():
-                norm = os.path.normcase(os.path.abspath(entry))
-                if norm not in seen:
-                    seen.add(norm)
-                    result.append(os.path.abspath(entry))
-        return result
     except (OSError, ValueError):
-        return []
+        return default_cfg
+
+    if isinstance(data, list):
+        return {
+            "version": 2,
+            "allow_pc_browse": True,
+            "folders": _normalize_folder_entries(data),
+        }
+
+    if isinstance(data, dict):
+        raw_folders = data.get("folders")
+        folders = _normalize_folder_entries(raw_folders) if isinstance(raw_folders, list) else []
+        return {
+            "version": 2,
+            "allow_pc_browse": bool(data.get("allow_pc_browse", True)),
+            "folders": folders,
+        }
+
+    return default_cfg
 
 
-def save_folders_config(cfg_path: str, folders: Iterable[str]) -> None:
-    """Atomically persist shared folder list using tempfile + os.replace."""
+def save_library_config(cfg_path: str, config: dict[str, Any]) -> None:
+    """Atomically persist v2 library config using tempfile + os.replace."""
     abs_cfg = os.path.abspath(cfg_path)
     parent = os.path.dirname(abs_cfg) or "."
     os.makedirs(parent, exist_ok=True)
-    payload = [os.path.abspath(f) for f in folders if isinstance(f, str) and f.strip()]
+    raw_folders = config.get("folders") if isinstance(config.get("folders"), list) else []
+    payload = {
+        "version": 2,
+        "allow_pc_browse": bool(config.get("allow_pc_browse", True)),
+        "folders": _normalize_folder_entries(raw_folders),
+    }
 
     tmp_path = None
     try:
@@ -514,6 +982,30 @@ def save_folders_config(cfg_path: str, folders: Iterable[str]) -> None:
                 os.unlink(tmp_path)
             except OSError:
                 pass
+
+
+def load_folders_config(cfg_path: str = DEFAULT_CONFIG_PATH) -> list[str]:
+    """Load saved enabled shared folder list safely."""
+    cfg = load_library_config(cfg_path)
+    return [entry["path"] for entry in cfg["folders"] if entry.get("enabled", True)]
+
+
+def save_folders_config(cfg_path: str, folders: Iterable[str]) -> None:
+    """Atomically persist shared folder list using tempfile + os.replace."""
+    existing = load_library_config(cfg_path) if os.path.isfile(cfg_path) else {"allow_pc_browse": True}
+    entries = [
+        {"path": normalize_dir_path(f), "enabled": True, "excluded": []}
+        for f in folders
+        if isinstance(f, str) and f.strip()
+    ]
+    save_library_config(
+        cfg_path,
+        {
+            "version": 2,
+            "allow_pc_browse": bool(existing.get("allow_pc_browse", True)),
+            "folders": entries,
+        },
+    )
 
 
 def _parse_single_range(range_header: str | None, file_size: int) -> tuple[str, int, int]:
@@ -589,7 +1081,7 @@ class MediaRequestHandler(BaseHTTPRequestHandler):
 
     def _add_cors_headers(self) -> None:
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Range, Content-Type")
         self.send_header(
             "Access-Control-Expose-Headers",
@@ -654,10 +1146,102 @@ class MediaRequestHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         self._handle_request(head_only=False)
 
+    def do_POST(self) -> None:
+        parsed = urlparse(self.path)
+        if not parsed.path.startswith("/api/folders/"):
+            self._send_status(404, "Not found", cors=True)
+            return
+
+        body = self._read_json_body()
+        if body is None:
+            self._send_status(400, "Invalid JSON body", cors=True)
+            return
+
+        srv: MediaServer = self.server  # type: ignore[assignment]
+
+        if parsed.path == "/api/folders/add":
+            if not srv.get_allow_pc_browse():
+                self._send_status(403, "PC browsing is disabled", cors=True)
+                return
+            raw_path = body.get("path")
+            if not isinstance(raw_path, str) or not is_allowed_browse_dir(
+                raw_path,
+                srv.get_all_configured_roots(),
+                allow_pc_browse=True,
+                browse_roots=srv.browse_roots,
+            ):
+                self._send_status(400, "Invalid or inaccessible folder path", cors=True)
+                return
+            enabled = bool(body.get("enabled", True))
+            srv.add_folder_entry(raw_path, enabled=enabled)
+            self._send_json(srv.build_folders_payload(), code=200)
+            return
+
+        if parsed.path == "/api/folders/remove":
+            raw_path = body.get("path")
+            if not isinstance(raw_path, str) or not raw_path.strip():
+                self._send_status(400, "Missing folder path", cors=True)
+                return
+            if not srv.remove_folder_entry(raw_path):
+                self._send_status(404, "Folder not found", cors=True)
+                return
+            self._send_json(srv.build_folders_payload(), code=200)
+            return
+
+        if parsed.path == "/api/folders/toggle":
+            raw_path = body.get("path")
+            if not isinstance(raw_path, str) or not raw_path.strip():
+                self._send_status(400, "Missing folder path", cors=True)
+                return
+            enabled_val = body.get("enabled")
+            enabled_arg: bool | None = bool(enabled_val) if isinstance(enabled_val, bool) else None
+            if not srv.toggle_folder_entry(raw_path, enabled=enabled_arg):
+                self._send_status(404, "Folder not found", cors=True)
+                return
+            self._send_json(srv.build_folders_payload(), code=200)
+            return
+
+        if parsed.path == "/api/folders/exclude":
+            raw_root = body.get("root")
+            raw_sub = body.get("path")
+            excluded = bool(body.get("excluded", True))
+            if not isinstance(raw_root, str) or not isinstance(raw_sub, str) or not raw_root.strip() or not raw_sub.strip():
+                self._send_status(400, "Missing root or path", cors=True)
+                return
+            if _has_parent_traversal(raw_sub) or "\x00" in raw_sub:
+                self._send_status(400, "Invalid path", cors=True)
+                return
+            if not srv.set_subfolder_excluded(raw_root, raw_sub, excluded=excluded):
+                self._send_status(400, "Subfolder must be inside the specified root folder", cors=True)
+                return
+            self._send_json(srv.build_folders_payload(), code=200)
+            return
+
+        self._send_status(404, "Not found", cors=True)
+
+    def _read_json_body(self) -> dict[str, Any] | None:
+        raw_len = self.headers.get("Content-Length", "0").strip()
+        try:
+            length = int(raw_len)
+        except ValueError:
+            return None
+        if length <= 0 or length > _MAX_POST_BYTES:
+            return None
+        try:
+            raw = self.rfile.read(length)
+            parsed = json.loads(raw.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            return None
+        return parsed if isinstance(parsed, dict) else None
+
     def _handle_request(self, head_only: bool = False) -> None:
         parsed = urlparse(self.path)
         query = parse_qs(parsed.query, keep_blank_values=True)
-        roots = self.server.get_roots()  # type: ignore[attr-defined]
+        srv: MediaServer = self.server  # type: ignore[assignment]
+        roots = srv.get_roots()
+        configured_roots = srv.get_all_configured_roots()
+        folder_entries = srv.get_folder_entries()
+        allow_pc_browse = srv.get_allow_pc_browse()
 
         if parsed.path == "/":
             self._send_bytes(
@@ -669,14 +1253,16 @@ class MediaRequestHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/info":
-            items = scan_media(roots)
+            items = scan_library(folder_entries)
             video_count = sum(1 for item in items if item["kind"] == "video")
             audio_count = sum(1 for item in items if item["kind"] == "audio")
             info = {
-                "name": self.server.server_name_label,  # type: ignore[attr-defined]
+                "name": srv.server_name_label,
                 "version": APP_VERSION,
-                "port": int(self.server.server_port),
+                "port": int(srv.server_port),
                 "folders": len(roots),
+                "total_folders": len(folder_entries),
+                "allow_pc_browse": allow_pc_browse,
                 "counts": {"video": video_count, "audio": audio_count},
                 "ffmpeg": bool(shutil.which("ffmpeg")),
             }
@@ -684,13 +1270,68 @@ class MediaRequestHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/list":
-            items = scan_media(roots)
+            items = scan_library(folder_entries)
             self._send_json(items, code=200, head_only=head_only)
+            return
+
+        if parsed.path == "/api/folders":
+            self._send_json(srv.build_folders_payload(), code=200, head_only=head_only)
+            return
+
+        if parsed.path == "/api/browse":
+            raw_path = query.get("path", [""])[0]
+            if not raw_path or not raw_path.strip():
+                home_payload = {
+                    "mode": "home",
+                    "allow_pc_browse": allow_pc_browse,
+                    "path": "",
+                    "parent": None,
+                    "isShared": False,
+                    "isEnabled": False,
+                    "isExcluded": False,
+                    "sharedRoot": None,
+                    "folders": _build_folder_status_payload(folder_entries),
+                    "drives": list_pc_drives(srv.browse_roots) if allow_pc_browse else [],
+                    "dirs": [],
+                    "items": [],
+                }
+                self._send_json(home_payload, code=200, head_only=head_only)
+                return
+
+            if not is_allowed_browse_dir(
+                raw_path,
+                configured_roots=configured_roots,
+                allow_pc_browse=allow_pc_browse,
+                browse_roots=srv.browse_roots,
+            ):
+                if _has_parent_traversal(raw_path) or "\x00" in raw_path:
+                    code = 404
+                else:
+                    code = 403 if not allow_pc_browse and os.path.isdir(normalize_dir_path(raw_path)) else 404
+                self._send_status(code, "Directory not accessible", cors=True, head_only=head_only)
+                return
+
+            try:
+                dir_payload = browse_directory(
+                    raw_path,
+                    folder_entries=folder_entries,
+                    allow_pc_browse=allow_pc_browse,
+                    browse_roots=srv.browse_roots,
+                )
+            except OSError as exc:
+                self._send_status(403, f"Cannot read directory: {exc}", cors=True, head_only=head_only)
+                return
+            self._send_json(dir_payload, code=200, head_only=head_only)
             return
 
         if parsed.path == "/subtitle":
             raw_path = query.get("path", [""])[0]
-            if not is_allowed_path(raw_path, roots, SUB_EXTS):
+            allowed_sub = (
+                is_allowed_browse_media_path(raw_path, SUB_EXTS, browse_roots=srv.browse_roots)
+                if allow_pc_browse
+                else is_allowed_path(raw_path, roots, SUB_EXTS)
+            )
+            if not allowed_sub:
                 self._send_status(404, "Subtitle not found", cors=True, head_only=head_only)
                 return
 
@@ -727,7 +1368,12 @@ class MediaRequestHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/stream":
             raw_path = query.get("path", [""])[0]
-            if not is_allowed_path(raw_path, roots, VIDEO | AUDIO):
+            allowed_media = (
+                is_allowed_browse_media_path(raw_path, VIDEO | AUDIO, browse_roots=srv.browse_roots)
+                if allow_pc_browse
+                else is_allowed_path(raw_path, roots, VIDEO | AUDIO)
+            )
+            if not allowed_media:
                 self._send_status(404, "Media not found", cors=True, head_only=head_only)
                 return
 
@@ -879,21 +1525,163 @@ class MediaServer(ThreadingHTTPServer):
         port: int = DEFAULT_HTTP_PORT,
         player_html_path: str | None = None,
         server_name: str | None = None,
+        folder_entries: Iterable[dict[str, Any]] | None = None,
+        allow_pc_browse: bool = False,
+        config_path: str | None = None,
+        browse_roots: Iterable[str] | None = None,
+        on_config_changed: Any = None,
     ) -> None:
         self._roots_lock = threading.RLock()
-        self.roots: list[str] = [os.path.abspath(r) for r in (roots or []) if isinstance(r, str) and r.strip()]
+        if folder_entries is not None:
+            self._folder_entries = _normalize_folder_entries(folder_entries)
+        else:
+            self._folder_entries = _normalize_folder_entries(roots or [])
+        self.roots: list[str] = [e["path"] for e in self._folder_entries if e.get("enabled", True)]
+        self.allow_pc_browse = bool(allow_pc_browse)
+        self.config_path = config_path
+        self.browse_roots = (
+            [normalize_dir_path(r) for r in browse_roots if isinstance(r, str) and r.strip()]
+            if browse_roots is not None
+            else None
+        )
+        self.on_config_changed = on_config_changed
         self.player_html_path = player_html_path or DEFAULT_PLAYER_HTML_PATH
         self.server_name_label = server_name or socket.gethostname() or "HomeStream-PC"
         self._thread: threading.Thread | None = None
         super().__init__((host, int(port)), MediaRequestHandler)
 
+    def _sync_roots_unlocked(self) -> None:
+        self.roots = [e["path"] for e in self._folder_entries if e.get("enabled", True)]
+
+    def _persist_and_notify(self) -> None:
+        if self.config_path:
+            with self._roots_lock:
+                cfg = {
+                    "version": 2,
+                    "allow_pc_browse": self.allow_pc_browse,
+                    "folders": [
+                        {"path": e["path"], "enabled": bool(e.get("enabled", True)), "excluded": list(e.get("excluded") or [])}
+                        for e in self._folder_entries
+                    ],
+                }
+            save_library_config(self.config_path, cfg)
+        if callable(self.on_config_changed):
+            try:
+                self.on_config_changed()
+            except Exception:
+                pass
+
     def get_roots(self) -> list[str]:
         with self._roots_lock:
-            return list(self.roots)
+            return [e["path"] for e in self._folder_entries if e.get("enabled", True)]
+
+    def get_all_configured_roots(self) -> list[str]:
+        with self._roots_lock:
+            return [e["path"] for e in self._folder_entries]
 
     def set_roots(self, roots: Iterable[str]) -> None:
         with self._roots_lock:
-            self.roots = [os.path.abspath(r) for r in roots if isinstance(r, str) and r.strip()]
+            self._folder_entries = _normalize_folder_entries(roots)
+            self._sync_roots_unlocked()
+
+    def get_folder_entries(self) -> list[dict[str, Any]]:
+        with self._roots_lock:
+            return [
+                {"path": e["path"], "enabled": bool(e.get("enabled", True)), "excluded": list(e.get("excluded") or [])}
+                for e in self._folder_entries
+            ]
+
+    def set_folder_entries(self, entries: Iterable[dict[str, Any]]) -> None:
+        with self._roots_lock:
+            self._folder_entries = _normalize_folder_entries(entries)
+            self._sync_roots_unlocked()
+
+    def get_allow_pc_browse(self) -> bool:
+        with self._roots_lock:
+            return self.allow_pc_browse
+
+    def set_allow_pc_browse(self, enabled: bool) -> None:
+        with self._roots_lock:
+            self.allow_pc_browse = bool(enabled)
+
+    def add_folder_entry(self, path: str, enabled: bool = True) -> bool:
+        norm = normalize_dir_path(path)
+        key = os.path.normcase(norm)
+        changed = False
+        with self._roots_lock:
+            existing = next((e for e in self._folder_entries if os.path.normcase(e["path"]) == key), None)
+            if existing is None:
+                self._folder_entries.append({"path": norm, "enabled": bool(enabled), "excluded": []})
+                self._sync_roots_unlocked()
+                changed = True
+            elif existing.get("enabled", True) != bool(enabled):
+                existing["enabled"] = bool(enabled)
+                self._sync_roots_unlocked()
+                changed = True
+        if changed:
+            self._persist_and_notify()
+        return True
+
+    def remove_folder_entry(self, path: str) -> bool:
+        key = os.path.normcase(normalize_dir_path(path))
+        with self._roots_lock:
+            before = len(self._folder_entries)
+            self._folder_entries = [e for e in self._folder_entries if os.path.normcase(e["path"]) != key]
+            removed = len(self._folder_entries) < before
+            if removed:
+                self._sync_roots_unlocked()
+        if removed:
+            self._persist_and_notify()
+        return removed
+
+    def toggle_folder_entry(self, path: str, enabled: bool | None = None) -> bool:
+        key = os.path.normcase(normalize_dir_path(path))
+        with self._roots_lock:
+            target = next((e for e in self._folder_entries if os.path.normcase(e["path"]) == key), None)
+            if target is None:
+                return False
+            new_state = (not bool(target.get("enabled", True))) if enabled is None else bool(enabled)
+            target["enabled"] = new_state
+            self._sync_roots_unlocked()
+        self._persist_and_notify()
+        return True
+
+    def set_subfolder_excluded(self, root_path: str, sub_path: str, excluded: bool) -> bool:
+        root_norm = normalize_dir_path(root_path)
+        sub_norm = normalize_dir_path(sub_path)
+        root_key = os.path.normcase(root_norm)
+        sub_key = os.path.normcase(sub_norm)
+        try:
+            root_real = os.path.normcase(os.path.realpath(root_norm))
+            sub_real = os.path.normcase(os.path.realpath(sub_norm))
+            if root_real == sub_real or os.path.commonpath([root_real, sub_real]) != root_real:
+                return False
+        except (OSError, ValueError, TypeError):
+            return False
+
+        with self._roots_lock:
+            target = next((e for e in self._folder_entries if os.path.normcase(e["path"]) == root_key), None)
+            if target is None:
+                return False
+            excl_list = [normalize_dir_path(x) for x in (target.get("excluded") or []) if isinstance(x, str) and x.strip()]
+            if excluded:
+                if not any(os.path.normcase(x) == sub_key for x in excl_list):
+                    excl_list.append(sub_norm)
+            else:
+                excl_list = [x for x in excl_list if os.path.normcase(x) != sub_key]
+            target["excluded"] = excl_list
+        self._persist_and_notify()
+        return True
+
+    def build_folders_payload(self) -> dict[str, Any]:
+        with self._roots_lock:
+            entries = self.get_folder_entries()
+            allow_browse = self.allow_pc_browse
+        return {
+            "allow_pc_browse": allow_browse,
+            "folders": _build_folder_status_payload(entries),
+            "drives": list_pc_drives(self.browse_roots) if allow_browse else [],
+        }
 
     def start_background(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -1009,7 +1797,7 @@ class DiscoveryResponder:
         self.stop()
 
 
-def launch_gui(cfg_path: str = DEFAULT_CONFIG_PATH, port: int = DEFAULT_HTTP_PORT) -> int:
+def launch_gui(cfg_path: str = DEFAULT_CONFIG_PATH, port: int = DEFAULT_HTTP_PORT, autostart: bool = False) -> int:
     """Launch the VLC-themed Tkinter GUI (imports tkinter lazily)."""
     try:
         import tkinter as tk
@@ -1036,7 +1824,8 @@ def launch_gui(cfg_path: str = DEFAULT_CONFIG_PATH, port: int = DEFAULT_HTTP_POR
             super().__init__()
             self.cfg_path = cfg_path
             self.port = int(port)
-            self.roots: list[str] = []
+            self.folder_entries: list[dict[str, Any]] = []
+            self.allow_pc_browse_var = tk.BooleanVar(value=True)
             self.server: MediaServer | None = None
             self.discovery: DiscoveryResponder | None = None
             self.update_url: str | None = None
@@ -1044,8 +1833,8 @@ def launch_gui(cfg_path: str = DEFAULT_CONFIG_PATH, port: int = DEFAULT_HTTP_POR
             self._closing = False
 
             self.title(f"HomeStream PC v{APP_VERSION}")
-            self.geometry("660x620")
-            self.minsize(560, 520)
+            self.geometry("740x680")
+            self.minsize(620, 560)
             self.configure(bg=BG)
             self.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -1058,10 +1847,14 @@ def launch_gui(cfg_path: str = DEFAULT_CONFIG_PATH, port: int = DEFAULT_HTTP_POR
             self.f_url = (font_family, 13, "bold")
 
             self._build_ui()
-            for folder in load_folders_config(self.cfg_path):
-                self._add_folder(folder)
+            cfg = load_library_config(self.cfg_path)
+            self.allow_pc_browse_var.set(bool(cfg.get("allow_pc_browse", True)))
+            self.folder_entries = list(cfg.get("folders") or [])
+            self._render_folder_listbox()
             self.refresh_counts_async()
             self._check_updates_async()
+            if autostart and (self.folder_entries or self.allow_pc_browse_var.get()):
+                self.after(200, self.toggle_server)
 
         def _pick_font_family(self) -> str:
             try:
@@ -1173,12 +1966,33 @@ def launch_gui(cfg_path: str = DEFAULT_CONFIG_PATH, port: int = DEFAULT_HTTP_POR
             scrollbar.config(command=self.listbox.yview)
             self.listbox.pack(side="left", fill="both", expand=True)
             scrollbar.pack(side="right", fill="y")
+            self.listbox.bind("<Double-Button-1>", lambda _e: self.toggle_selected_folder())
 
             btn_row = tk.Frame(folders_card, bg=SURFACE)
-            btn_row.pack(fill="x", padx=14, pady=(0, 12))
-            self._make_sec_button(btn_row, "+ เลือกโฟลเดอร์", self.add_folder).pack(side="left", padx=(0, 8))
-            self._make_sec_button(btn_row, "ลบที่เลือก", self.remove_folder).pack(side="left", padx=(0, 8))
+            btn_row.pack(fill="x", padx=14, pady=(0, 8))
+            self._make_sec_button(btn_row, "+ เพิ่มโฟลเดอร์", self.add_folder).pack(side="left", padx=(0, 6))
+            self._make_sec_button(btn_row, "เปิด/ปิดการแสดง", self.toggle_selected_folder).pack(side="left", padx=(0, 6))
+            self._make_sec_button(btn_row, "ซ่อนโฟลเดอร์ย่อย...", self.manage_excluded_subfolders).pack(side="left", padx=(0, 6))
+            self._make_sec_button(btn_row, "ลบที่เลือก", self.remove_folder).pack(side="left", padx=(0, 6))
             self._make_sec_button(btn_row, "สแกนใหม่", self.refresh_counts_async).pack(side="left")
+
+            browse_opt_row = tk.Frame(folders_card, bg=SURFACE)
+            browse_opt_row.pack(fill="x", padx=14, pady=(0, 10))
+            tk.Checkbutton(
+                browse_opt_row,
+                text='อนุญาตให้แอปเปิดดูไดรฟ์บนคอมและเพิ่ม/ลบโฟลเดอร์ได้เอง ("เลือกจากคอม")',
+                variable=self.allow_pc_browse_var,
+                command=self._on_toggle_allow_pc_browse,
+                font=self.f_small,
+                bg=SURFACE,
+                fg=TEXT,
+                selectcolor=BG,
+                activebackground=SURFACE,
+                activeforeground=TEXT,
+                highlightthickness=0,
+                cursor="hand2",
+                anchor="w",
+            ).pack(side="left", fill="x")
 
             # Big Start / Stop Button
             self.toggle_btn = tk.Button(
@@ -1271,15 +2085,56 @@ def launch_gui(cfg_path: str = DEFAULT_CONFIG_PATH, port: int = DEFAULT_HTTP_POR
                 command=cmd,
             )
 
-        def _add_folder(self, path: str) -> bool:
-            abs_path = os.path.abspath(path)
-            norm = os.path.normcase(abs_path)
-            if any(os.path.normcase(r) == norm for r in self.roots):
-                return False
-            self.roots.append(abs_path)
-            self.listbox.insert("end", abs_path)
+        def _render_folder_listbox(self, select_idx: int | None = None) -> None:
+            self.listbox.delete(0, "end")
+            for idx, entry in enumerate(self.folder_entries):
+                path = entry["path"]
+                enabled = bool(entry.get("enabled", True))
+                excl = entry.get("excluded") or []
+                if enabled:
+                    suffix = f"  (ซ่อน {len(excl)} โฟลเดอร์ย่อย)" if excl else ""
+                    label = f"☑  {path}{suffix}"
+                else:
+                    label = f"☐  {path}  (ปิดไว้ — ไม่แสดงในแท็บวิดีโอ)"
+                self.listbox.insert("end", label)
+                try:
+                    self.listbox.itemconfig(idx, fg=TEXT if enabled else TEXT_MUTED)
+                except tk.TclError:
+                    pass
+            if select_idx is not None and 0 <= select_idx < len(self.folder_entries):
+                self.listbox.selection_set(select_idx)
+                self.listbox.activate(select_idx)
+
+        def _sync_server_config(self) -> None:
             if self.server is not None:
-                self.server.set_roots(self.roots)
+                self.server.set_folder_entries(self.folder_entries)
+                self.server.set_allow_pc_browse(self.allow_pc_browse_var.get())
+
+        def _on_server_config_changed(self) -> None:
+            if not self._closing:
+                try:
+                    self.after(0, self._sync_ui_from_server)
+                except (tk.TclError, RuntimeError):
+                    pass
+
+        def _sync_ui_from_server(self) -> None:
+            if self._closing or self.server is None:
+                return
+            sel = self.listbox.curselection()
+            sel_idx = sel[0] if sel else None
+            self.folder_entries = self.server.get_folder_entries()
+            self.allow_pc_browse_var.set(self.server.get_allow_pc_browse())
+            self._render_folder_listbox(select_idx=sel_idx)
+            self.refresh_counts_async()
+
+        def _add_folder(self, path: str) -> bool:
+            abs_path = normalize_dir_path(path)
+            norm = os.path.normcase(abs_path)
+            if any(os.path.normcase(e["path"]) == norm for e in self.folder_entries):
+                return False
+            self.folder_entries.append({"path": abs_path, "enabled": True, "excluded": []})
+            self._render_folder_listbox(select_idx=len(self.folder_entries) - 1)
+            self._sync_server_config()
             return True
 
         def add_folder(self) -> None:
@@ -1288,29 +2143,241 @@ def launch_gui(cfg_path: str = DEFAULT_CONFIG_PATH, port: int = DEFAULT_HTTP_POR
                 self._save_config()
                 self.refresh_counts_async()
 
+        def toggle_selected_folder(self) -> None:
+            sel = self.listbox.curselection()
+            if not sel:
+                return
+            idx = sel[0]
+            if not (0 <= idx < len(self.folder_entries)):
+                return
+            self.folder_entries[idx]["enabled"] = not bool(self.folder_entries[idx].get("enabled", True))
+            self._render_folder_listbox(select_idx=idx)
+            self._sync_server_config()
+            self._save_config()
+            self.refresh_counts_async()
+
+        def _on_toggle_allow_pc_browse(self) -> None:
+            self._sync_server_config()
+            self._save_config()
+
         def remove_folder(self) -> None:
             sel = self.listbox.curselection()
             if not sel:
                 return
             idx = sel[0]
-            self.roots.pop(idx)
-            self.listbox.delete(idx)
-            if self.server is not None:
-                self.server.set_roots(self.roots)
+            if not (0 <= idx < len(self.folder_entries)):
+                return
+            self.folder_entries.pop(idx)
+            next_sel = min(idx, len(self.folder_entries) - 1) if self.folder_entries else None
+            self._render_folder_listbox(select_idx=next_sel)
+            self._sync_server_config()
             self._save_config()
             self.refresh_counts_async()
 
+        def manage_excluded_subfolders(self) -> None:
+            sel = self.listbox.curselection()
+            if not sel:
+                messagebox.showinfo("HomeStream", "กรุณาเลือกโฟลเดอร์หลักจากรายการด้านบนก่อนครับ")
+                return
+            idx = sel[0]
+            if not (0 <= idx < len(self.folder_entries)):
+                return
+
+            entry = self.folder_entries[idx]
+            root_path = entry["path"]
+            if not os.path.isdir(root_path):
+                messagebox.showwarning("HomeStream", f"ไม่พบโฟลเดอร์นี้ในเครื่อง:\n{root_path}")
+                return
+
+            root_real = os.path.normcase(os.path.realpath(root_path))
+            current_excluded = {
+                os.path.normcase(os.path.realpath(normalize_dir_path(e))): normalize_dir_path(e)
+                for e in (entry.get("excluded") or [])
+                if isinstance(e, str) and e.strip()
+            }
+
+            candidates: dict[str, tuple[str, str]] = {}
+            try:
+                with os.scandir(root_path) as scanner:
+                    for item in scanner:
+                        try:
+                            if not item.is_dir(follow_symlinks=False):
+                                continue
+                        except OSError:
+                            continue
+                        if item.name.lower() in _WINDOWS_HIDDEN_DIRS:
+                            continue
+                        sub_abs = normalize_dir_path(item.path)
+                        sub_real = os.path.normcase(os.path.realpath(sub_abs))
+                        candidates[sub_real] = (item.name, sub_abs)
+            except OSError as exc:
+                messagebox.showerror("HomeStream", f"อ่านโฟลเดอร์ย่อยไม่ได้:\n{exc}")
+                return
+
+            for ex_real, ex_abs in current_excluded.items():
+                if ex_real not in candidates:
+                    try:
+                        rel = os.path.relpath(ex_abs, root_path)
+                    except ValueError:
+                        rel = ex_abs
+                    candidates[ex_real] = (rel, ex_abs)
+
+            modal = tk.Toplevel(self)
+            modal.title("ซ่อนโฟลเดอร์ย่อย")
+            modal.geometry("540x430")
+            modal.minsize(440, 340)
+            modal.configure(bg=BG)
+            modal.transient(self)
+            modal.grab_set()
+
+            tk.Label(
+                modal,
+                text=f"จัดการโฟลเดอร์ย่อยใน:\n{root_path}",
+                font=self.f_heading,
+                bg=BG,
+                fg=TEXT,
+                anchor="w",
+                justify="left",
+                wraplength=500,
+            ).pack(fill="x", padx=16, pady=(14, 4))
+
+            tk.Label(
+                modal,
+                text="ติ๊กถูก = แสดงในแท็บวิดีโอ/เพลง  •  เอาติ๊กออก = ซ่อนจากแท็บหลัก (ยังเปิดดูได้ใน 'เลือกจากคอม')",
+                font=self.f_small,
+                bg=BG,
+                fg=TEXT_MUTED,
+                anchor="w",
+                wraplength=500,
+                justify="left",
+            ).pack(fill="x", padx=16, pady=(0, 8))
+
+            list_container = tk.Frame(modal, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1)
+            list_container.pack(fill="both", expand=True, padx=16, pady=(0, 10))
+
+            canvas = tk.Canvas(list_container, bg=SURFACE, highlightthickness=0)
+            vscroll = tk.Scrollbar(list_container, orient="vertical", command=canvas.yview)
+            inner = tk.Frame(canvas, bg=SURFACE)
+            inner_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+            canvas.configure(yscrollcommand=vscroll.set)
+            canvas.pack(side="left", fill="both", expand=True)
+            vscroll.pack(side="right", fill="y")
+
+            inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+            canvas.bind("<Configure>", lambda e: canvas.itemconfigure(inner_id, width=e.width))
+
+            row_vars: dict[str, tuple[str, tk.BooleanVar]] = {}
+
+            def rebuild_rows() -> None:
+                for child in inner.winfo_children():
+                    child.destroy()
+                if not candidates:
+                    tk.Label(
+                        inner,
+                        text="ไม่พบโฟลเดอร์ย่อยในโฟลเดอร์นี้",
+                        font=self.f_body,
+                        bg=SURFACE,
+                        fg=TEXT_MUTED,
+                        pady=20,
+                    ).pack(fill="x")
+                    return
+
+                sorted_items = sorted(candidates.items(), key=lambda kv: natural_sort_key(kv[1][0]))
+                for sub_real, (disp_name, sub_abs) in sorted_items:
+                    if sub_real in row_vars:
+                        var = row_vars[sub_real][1]
+                    else:
+                        var = tk.BooleanVar(value=(sub_real not in current_excluded))
+                        row_vars[sub_real] = (sub_abs, var)
+                    tk.Checkbutton(
+                        inner,
+                        text=disp_name,
+                        variable=var,
+                        font=self.f_body,
+                        bg=SURFACE,
+                        fg=TEXT,
+                        selectcolor=BG,
+                        activebackground=SURFACE_ALT,
+                        activeforeground=TEXT,
+                        highlightthickness=0,
+                        anchor="w",
+                        padx=8,
+                        pady=4,
+                        cursor="hand2",
+                    ).pack(fill="x", padx=6, pady=1)
+
+            rebuild_rows()
+
+            def add_nested_exclusion() -> None:
+                picked = filedialog.askdirectory(parent=modal, initialdir=root_path, title="เลือกโฟลเดอร์ย่อยที่จะซ่อน")
+                if not picked:
+                    return
+                picked_abs = normalize_dir_path(picked)
+                picked_real = os.path.normcase(os.path.realpath(picked_abs))
+                try:
+                    if picked_real == root_real or os.path.commonpath([root_real, picked_real]) != root_real:
+                        messagebox.showwarning("HomeStream", "กรุณาเลือกโฟลเดอร์ที่อยู่ภายในโฟลเดอร์หลักนี้ครับ", parent=modal)
+                        return
+                except ValueError:
+                    return
+                rel = os.path.relpath(picked_abs, root_path)
+                candidates[picked_real] = (rel, picked_abs)
+                row_vars[picked_real] = (picked_abs, tk.BooleanVar(value=False))
+                rebuild_rows()
+
+            def save_modal() -> None:
+                new_excluded: list[str] = []
+                for _sub_real, (sub_abs, var) in row_vars.items():
+                    if not var.get():
+                        new_excluded.append(sub_abs)
+                new_excluded.sort(key=natural_sort_key)
+                self.folder_entries[idx]["excluded"] = new_excluded
+                self._render_folder_listbox(select_idx=idx)
+                self._sync_server_config()
+                self._save_config()
+                self.refresh_counts_async()
+                modal.destroy()
+
+            actions = tk.Frame(modal, bg=BG)
+            actions.pack(fill="x", padx=16, pady=(0, 14))
+            self._make_sec_button(actions, "+ เลือกโฟลเดอร์ย่อยอื่นที่จะซ่อน...", add_nested_exclusion).pack(side="left")
+            tk.Button(
+                actions,
+                text="บันทึก",
+                font=self.f_body,
+                bg=ACCENT,
+                fg="#121212",
+                activebackground=ACCENT_HOVER,
+                activeforeground="#121212",
+                relief="flat",
+                padx=16,
+                pady=6,
+                cursor="hand2",
+                command=save_modal,
+            ).pack(side="right", padx=(8, 0))
+            self._make_sec_button(actions, "ยกเลิก", modal.destroy).pack(side="right")
+
         def _save_config(self) -> None:
             try:
-                save_folders_config(self.cfg_path, self.roots)
+                save_library_config(
+                    self.cfg_path,
+                    {
+                        "version": 2,
+                        "allow_pc_browse": self.allow_pc_browse_var.get(),
+                        "folders": self.folder_entries,
+                    },
+                )
             except OSError as exc:
                 messagebox.showerror("HomeStream", f"บันทึกการตั้งค่าโฟลเดอร์ไม่สำเร็จ:\n{exc}")
 
         def refresh_counts_async(self) -> None:
-            snapshot = list(self.roots)
+            snapshot = [
+                {"path": e["path"], "enabled": bool(e.get("enabled", True)), "excluded": list(e.get("excluded") or [])}
+                for e in self.folder_entries
+            ]
 
             def worker() -> None:
-                items = scan_media(snapshot)
+                items = scan_library(snapshot)
                 v_cnt = sum(1 for it in items if it["kind"] == "video")
                 a_cnt = sum(1 for it in items if it["kind"] == "audio")
                 if not self._closing:
@@ -1353,12 +2420,20 @@ def launch_gui(cfg_path: str = DEFAULT_CONFIG_PATH, port: int = DEFAULT_HTTP_POR
                 self._stop_server()
                 return
 
-            if not self.roots:
+            allow_browse = self.allow_pc_browse_var.get()
+            if not self.folder_entries and not allow_browse:
                 messagebox.showwarning("HomeStream", "กรุณาเลือกโฟลเดอร์หนังหรือเพลงอย่างน้อย 1 โฟลเดอร์ก่อนครับ")
                 return
 
             try:
-                srv = MediaServer(roots=self.roots, host="0.0.0.0", port=self.port)
+                srv = MediaServer(
+                    folder_entries=self.folder_entries,
+                    host="0.0.0.0",
+                    port=self.port,
+                    allow_pc_browse=allow_browse,
+                    config_path=self.cfg_path,
+                    on_config_changed=self._on_server_config_changed,
+                )
                 srv.start_background()
             except OSError as exc:
                 messagebox.showerror("HomeStream", f"เปิดพอร์ต {self.port} ไม่ได้:\n{exc}")
@@ -1442,24 +2517,39 @@ def launch_gui(cfg_path: str = DEFAULT_CONFIG_PATH, port: int = DEFAULT_HTTP_POR
 
 
 def run_headless(
-    folders: list[str],
+    folders: list[str] | None = None,
     host: str = "0.0.0.0",
     port: int = DEFAULT_HTTP_PORT,
     enable_discovery: bool = True,
+    folder_entries: list[dict[str, Any]] | None = None,
+    allow_pc_browse: bool = True,
+    config_path: str | None = None,
 ) -> int:
     """Run HomeStream server in headless CLI mode until interrupted."""
-    if not folders:
+    entries = (
+        _normalize_folder_entries(folder_entries)
+        if folder_entries is not None
+        else _normalize_folder_entries(folders or [])
+    )
+    if not entries and not allow_pc_browse:
         print("Error: --headless requires at least one --folder (or saved folders.json).", file=sys.stderr)
         return 2
 
-    server = MediaServer(roots=folders, host=host, port=port)
+    server = MediaServer(
+        folder_entries=entries,
+        host=host,
+        port=port,
+        allow_pc_browse=allow_pc_browse,
+        config_path=config_path,
+    )
     discovery = DiscoveryResponder(http_port=server.server_port, discovery_port=DEFAULT_DISCOVERY_PORT)
     udp_ok = discovery.start() if enable_discovery else False
 
     ips = get_local_ips()
+    active_roots = server.get_roots()
     print(f"HomeStream PC v{APP_VERSION} (headless)")
-    print(f"Sharing {len(folders)} folder(s):")
-    for f in server.get_roots():
+    print(f"Sharing {len(active_roots)} enabled folder(s) (PC browse={'on' if allow_pc_browse else 'off'}):")
+    for f in active_roots:
         print(f"  - {f}")
     for ip in ips:
         print(f"HTTP URL: http://{ip}:{server.server_port}")
@@ -1495,18 +2585,34 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=DEFAULT_HTTP_PORT, help=f"HTTP port (default: {DEFAULT_HTTP_PORT})")
     parser.add_argument("--config", default=DEFAULT_CONFIG_PATH, help="Path to folders.json")
     parser.add_argument("--no-discovery", action="store_true", help="Disable UDP discovery responder")
+    parser.add_argument("--autostart", action="store_true", help="Auto-start sharing when GUI opens")
+    parser.add_argument("--no-browse", action="store_true", help="Disable full PC drive browsing in headless mode")
 
     args = parser.parse_args(argv)
     if args.headless:
-        folders = args.folder or load_folders_config(args.config)
+        if args.folder:
+            return run_headless(
+                folders=args.folder,
+                host=args.host,
+                port=args.port,
+                enable_discovery=not args.no_discovery,
+                allow_pc_browse=not args.no_browse,
+            )
+        cfg = load_library_config(args.config)
+        entries = cfg.get("folders") or []
+        if not entries:
+            print("Error: --headless requires at least one --folder (or saved folders.json).", file=sys.stderr)
+            return 2
         return run_headless(
-            folders=folders,
+            folder_entries=entries,
             host=args.host,
             port=args.port,
             enable_discovery=not args.no_discovery,
+            allow_pc_browse=(False if args.no_browse else bool(cfg.get("allow_pc_browse", True))),
+            config_path=args.config,
         )
 
-    return launch_gui(cfg_path=args.config, port=args.port)
+    return launch_gui(cfg_path=args.config, port=args.port, autostart=args.autostart)
 
 
 if __name__ == "__main__":

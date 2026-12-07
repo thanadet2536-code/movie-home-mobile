@@ -161,4 +161,91 @@ class ServerClientTest {
         assertTrue(PreferencesStore.shouldClearAsFinished(96_000L, 100_000L))
         assertFalse(PreferencesStore.shouldClearAsFinished(50_000L, 100_000L))
     }
+
+    @Test
+    fun buildBrowseUrl_encodesOptionalPathSafely() {
+        val base = "http://192.168.1.10:8765/"
+        assertEquals("http://192.168.1.10:8765/api/browse", ServerClient.buildBrowseUrl(base, null))
+        assertEquals("http://192.168.1.10:8765/api/browse", ServerClient.buildBrowseUrl(base, ""))
+        val encoded = ServerClient.buildBrowseUrl(base, "E:\\หนัง\\My Movie")
+        assertTrue(encoded.startsWith("http://192.168.1.10:8765/api/browse?path="))
+        assertFalse(encoded.contains(" "))
+    }
+
+    @Test
+    fun parseBrowseJson_parsesHomeAndDirectoryModes() {
+        val homeRaw = """
+            {
+              "mode": "home",
+              "allow_pc_browse": true,
+              "path": "",
+              "parent": null,
+              "folders": [
+                {"path": "E:\\nung", "name": "nung", "enabled": true, "exists": true, "excluded": ["E:\\nung\\sub"], "excludedCount": 1},
+                {"path": "C:\\Users\\Admin\\Videos", "name": "Videos", "enabled": false, "exists": true, "excluded": [], "excludedCount": 0}
+              ],
+              "drives": [
+                {"name": "C:", "path": "C:\\", "label": "ไดรฟ์ C:"},
+                {"name": "E:", "path": "E:\\", "label": "ไดรฟ์ E: (Data)"}
+              ],
+              "dirs": [],
+              "items": []
+            }
+        """.trimIndent()
+
+        val home = ServerClient.parseBrowseJson(homeRaw)
+        assertEquals("home", home.mode)
+        assertTrue(home.allowPcBrowse)
+        assertNull(home.parent)
+        assertEquals(2, home.folders.size)
+        assertTrue(home.folders[0].enabled)
+        assertEquals(1, home.folders[0].excludedCount)
+        assertFalse(home.folders[1].enabled)
+        assertEquals(2, home.drives.size)
+        assertEquals("E:\\", home.drives[1].path)
+
+        val dirRaw = """
+            {
+              "mode": "dir",
+              "allow_pc_browse": true,
+              "path": "E:\\nung\\หนังโหลด",
+              "parent": "E:\\nung",
+              "isShared": false,
+              "isEnabled": false,
+              "isExcluded": true,
+              "sharedRoot": "E:\\nung",
+              "folders": [],
+              "drives": [],
+              "dirs": [
+                {"name": "Sub1", "path": "E:\\nung\\หนังโหลด\\Sub1", "isShared": false, "isEnabled": false, "isExcluded": false}
+              ],
+              "items": [
+                {
+                  "id": "",
+                  "name": "Clip.mp4",
+                  "title": "Clip",
+                  "path": "E:\\nung\\หนังโหลด\\Clip.mp4",
+                  "kind": "video",
+                  "ext": ".mp4",
+                  "size": 12345,
+                  "mtime": 1700000000,
+                  "folder": "หนังโหลด",
+                  "root": "E:\\nung",
+                  "subs": []
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val dir = ServerClient.parseBrowseJson(dirRaw)
+        assertEquals("dir", dir.mode)
+        assertEquals("E:\\nung", dir.parent)
+        assertFalse(dir.isShared)
+        assertTrue(dir.isExcluded)
+        assertEquals("E:\\nung", dir.sharedRoot)
+        assertEquals(1, dir.dirs.size)
+        assertEquals(1, dir.items.size)
+        assertEquals("Clip", dir.items[0].title)
+        assertTrue(dir.items[0].id.isNotBlank())
+    }
 }

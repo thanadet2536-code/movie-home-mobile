@@ -115,8 +115,159 @@ data class ServerInfo(
     val folders: Int,
     val videoCount: Int,
     val audioCount: Int,
-    val ffmpeg: Boolean
+    val ffmpeg: Boolean,
+    val allowPcBrowse: Boolean = false
 )
+
+data class SharedFolderEntry(
+    val path: String,
+    val name: String,
+    val enabled: Boolean,
+    val exists: Boolean = true,
+    val excluded: List<String> = emptyList(),
+    val excludedCount: Int = 0
+) {
+    companion object {
+        fun fromJson(obj: JSONObject): SharedFolderEntry {
+            val path = obj.optString("path", "")
+            val rawName = obj.optString("name", "")
+            val name = rawName.ifBlank {
+                path.trimEnd('\\', '/').substringAfterLast('\\').substringAfterLast('/').ifBlank { path }
+            }
+            val exclArr = obj.optJSONArray("excluded")
+            val exclList = buildList {
+                if (exclArr != null) {
+                    for (i in 0 until exclArr.length()) {
+                        val s = exclArr.optString(i, "")
+                        if (s.isNotBlank()) add(s)
+                    }
+                }
+            }
+            val count = if (obj.has("excludedCount")) obj.optInt("excludedCount", exclList.size) else exclList.size
+            return SharedFolderEntry(
+                path = path,
+                name = name,
+                enabled = obj.optBoolean("enabled", true),
+                exists = obj.optBoolean("exists", true),
+                excluded = exclList,
+                excludedCount = count
+            )
+        }
+    }
+}
+
+data class PcDriveEntry(
+    val name: String,
+    val path: String,
+    val label: String
+) {
+    companion object {
+        fun fromJson(obj: JSONObject): PcDriveEntry {
+            val path = obj.optString("path", "")
+            val name = obj.optString("name", path)
+            val label = obj.optString("label", name).ifBlank { path }
+            return PcDriveEntry(name = name, path = path, label = label)
+        }
+    }
+}
+
+data class BrowseDirEntry(
+    val name: String,
+    val path: String,
+    val isShared: Boolean = false,
+    val isEnabled: Boolean = false,
+    val isExcluded: Boolean = false
+) {
+    companion object {
+        fun fromJson(obj: JSONObject): BrowseDirEntry {
+            val path = obj.optString("path", "")
+            val name = obj.optString("name", path)
+            return BrowseDirEntry(
+                name = name,
+                path = path,
+                isShared = obj.optBoolean("isShared", false),
+                isEnabled = obj.optBoolean("isEnabled", false),
+                isExcluded = obj.optBoolean("isExcluded", false)
+            )
+        }
+    }
+}
+
+data class BrowseResponse(
+    val mode: String,
+    val allowPcBrowse: Boolean,
+    val path: String,
+    val parent: String?,
+    val isShared: Boolean,
+    val isEnabled: Boolean,
+    val isExcluded: Boolean,
+    val sharedRoot: String?,
+    val folders: List<SharedFolderEntry>,
+    val drives: List<PcDriveEntry>,
+    val dirs: List<BrowseDirEntry>,
+    val items: List<MediaItem>
+) {
+    companion object {
+        fun fromJson(obj: JSONObject): BrowseResponse {
+            val foldersArr = obj.optJSONArray("folders")
+            val folders = buildList {
+                if (foldersArr != null) {
+                    for (i in 0 until foldersArr.length()) {
+                        val entryObj = foldersArr.optJSONObject(i) ?: continue
+                        val parsed = SharedFolderEntry.fromJson(entryObj)
+                        if (parsed.path.isNotBlank()) add(parsed)
+                    }
+                }
+            }
+            val drivesArr = obj.optJSONArray("drives")
+            val drives = buildList {
+                if (drivesArr != null) {
+                    for (i in 0 until drivesArr.length()) {
+                        val entryObj = drivesArr.optJSONObject(i) ?: continue
+                        val parsed = PcDriveEntry.fromJson(entryObj)
+                        if (parsed.path.isNotBlank()) add(parsed)
+                    }
+                }
+            }
+            val dirsArr = obj.optJSONArray("dirs")
+            val dirs = buildList {
+                if (dirsArr != null) {
+                    for (i in 0 until dirsArr.length()) {
+                        val entryObj = dirsArr.optJSONObject(i) ?: continue
+                        val parsed = BrowseDirEntry.fromJson(entryObj)
+                        if (parsed.path.isNotBlank()) add(parsed)
+                    }
+                }
+            }
+            val itemsArr = obj.optJSONArray("items")
+            val items = buildList {
+                if (itemsArr != null) {
+                    for (i in 0 until itemsArr.length()) {
+                        val itemObj = itemsArr.optJSONObject(i) ?: continue
+                        val parsed = MediaItem.fromJson(itemObj)
+                        if (parsed.path.isNotBlank()) add(parsed)
+                    }
+                }
+            }
+            val rawParent = if (obj.isNull("parent")) null else obj.optString("parent", "").ifBlank { null }
+            val rawSharedRoot = if (obj.isNull("sharedRoot")) null else obj.optString("sharedRoot", "").ifBlank { null }
+            return BrowseResponse(
+                mode = obj.optString("mode", "home"),
+                allowPcBrowse = obj.optBoolean("allow_pc_browse", false),
+                path = obj.optString("path", ""),
+                parent = rawParent,
+                isShared = obj.optBoolean("isShared", false),
+                isEnabled = obj.optBoolean("isEnabled", false),
+                isExcluded = obj.optBoolean("isExcluded", false),
+                sharedRoot = rawSharedRoot,
+                folders = folders,
+                drives = drives,
+                dirs = dirs,
+                items = items
+            )
+        }
+    }
+}
 
 data class DiscoveredServer(
     val name: String,
